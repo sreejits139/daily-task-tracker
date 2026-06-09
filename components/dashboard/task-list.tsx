@@ -8,7 +8,7 @@ import { Badge } from '@/components/ui/badge'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Checkbox } from '@/components/ui/checkbox'
-import { Plus, Search, Eye, EyeOff, Clock, AlertCircle, Columns, ArrowUpDown, ArrowUp, ArrowDown, CheckCircle2, XCircle, Pause, Ban, Trash2, ChevronDown, ChevronUp } from 'lucide-react'
+import { Plus, Search, Eye, EyeOff, Clock, AlertCircle, Columns, ArrowUpDown, ArrowUp, ArrowDown, CheckCircle2, XCircle, Pause, Ban, Trash2, ChevronDown, ChevronUp, ListFilter } from 'lucide-react'
 import { TaskDialog } from './task-dialog'
 import { TaskDetailPanel } from './task-detail-panel'
 import { getNotificationService } from '@/lib/notifications'
@@ -59,7 +59,7 @@ export function TaskList({ userId, projectId }: TaskListProps) {
   const [error, setError] = useState<string | null>(null)
   const [showCompleted, setShowCompleted] = useState(true)
   const [searchQuery, setSearchQuery] = useState('')
-  const [statusFilter, setStatusFilter] = useState<TaskStatus | 'all'>('all')
+  const [statusFilters, setStatusFilters] = useState<Set<TaskStatus>>(new Set())
   const [isDialogOpen, setIsDialogOpen] = useState(false)
   const [selectedTask, setSelectedTask] = useState<Task | null>(null)
   const [projects, setProjects] = useState<Project[]>([])
@@ -357,9 +357,9 @@ export function TaskList({ userId, projectId }: TaskListProps) {
   useEffect(() => {
     let filtered = tasks
 
-    // Filter by status (if not "all")
-    if (statusFilter !== 'all') {
-      filtered = filtered.filter((task) => task.status === statusFilter)
+    // Filter by status (if any statuses are selected)
+    if (statusFilters.size > 0) {
+      filtered = filtered.filter((task) => statusFilters.has(task.status))
     }
 
     // Filter completed tasks (if hide completed is active)
@@ -418,7 +418,7 @@ export function TaskList({ userId, projectId }: TaskListProps) {
     })
 
     setFilteredTasks(sorted)
-  }, [tasks, showCompleted, searchQuery, statusFilter, sortBy, sortOrder, projects])
+  }, [tasks, showCompleted, searchQuery, statusFilters, sortBy, sortOrder, projects])
 
   // Update selectedTask when tasks refresh
   useEffect(() => {
@@ -681,8 +681,8 @@ export function TaskList({ userId, projectId }: TaskListProps) {
               <h2 className="text-lg sm:text-2xl font-semibold text-slate-900">{getPageTitle()}</h2>
               <p className="text-xs text-slate-500 mt-0.5 sm:mt-1">
                 {filteredTasks.length} {filteredTasks.length === 1 ? 'task' : 'tasks'}
-                {statusFilter !== 'all' && ` (filtered by ${statusLabels[statusFilter as TaskStatus]})`}
-                {!showCompleted && statusFilter === 'all' && ` (${completedCount} completed hidden)`}
+                {statusFilters.size > 0 && ` (filtered by ${Array.from(statusFilters).map(s => statusLabels[s]).join(', ')})`}
+                {!showCompleted && statusFilters.size === 0 && ` (${completedCount} completed hidden)`}
               </p>
             </div>
           </div>
@@ -699,19 +699,41 @@ export function TaskList({ userId, projectId }: TaskListProps) {
                   className="pl-8 sm:pl-9 h-8 sm:h-10 text-sm"
                 />
               </div>
-              <Select value={statusFilter} onValueChange={(value) => setStatusFilter(value as TaskStatus | 'all')}>
-                <SelectTrigger className="w-[100px] sm:w-[140px] h-8 sm:h-10 text-xs sm:text-sm">
-                  <SelectValue placeholder="Status" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">All</SelectItem>
-                  <SelectItem value="not_started">Not Started</SelectItem>
-                  <SelectItem value="in_progress">In Progress</SelectItem>
-                  <SelectItem value="complete">Complete</SelectItem>
-                  <SelectItem value="blocked">Blocked</SelectItem>
-                  <SelectItem value="on_hold">On Hold</SelectItem>
-                </SelectContent>
-              </Select>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button variant="outline" className="w-[100px] sm:w-[140px] h-8 sm:h-10 text-xs sm:text-sm justify-between">
+                    <div className="flex items-center gap-1 truncate">
+                      <ListFilter className="h-3.5 w-3.5 flex-shrink-0" />
+                      <span className="truncate">
+                        {statusFilters.size === 0
+                          ? 'All'
+                          : statusFilters.size === 1
+                          ? statusLabels[Array.from(statusFilters)[0]]
+                          : `${statusFilters.size} selected`}
+                      </span>
+                    </div>
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  {(Object.keys(statusLabels) as TaskStatus[]).map((status) => (
+                    <DropdownMenuCheckboxItem
+                      key={status}
+                      checked={statusFilters.has(status)}
+                      onCheckedChange={(checked) => {
+                        const newFilters = new Set(statusFilters)
+                        if (checked) {
+                          newFilters.add(status)
+                        } else {
+                          newFilters.delete(status)
+                        }
+                        setStatusFilters(newFilters)
+                      }}
+                    >
+                      {statusLabels[status]}
+                    </DropdownMenuCheckboxItem>
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
             </div>
 
             {/* Action buttons row */}
@@ -962,23 +984,23 @@ export function TaskList({ userId, projectId }: TaskListProps) {
               <div className="text-slate-400 mb-2 text-xs sm:text-sm">
                 {searchQuery
                   ? 'No tasks found matching your search'
-                  : statusFilter !== 'all'
-                  ? `No tasks with status "${statusLabels[statusFilter as TaskStatus]}"`
+                  : statusFilters.size > 0
+                  ? `No tasks with status "${Array.from(statusFilters).map(s => statusLabels[s]).join(', ')}"`
                   : 'No tasks yet'}
               </div>
-              {!searchQuery && statusFilter === 'all' && (
+              {!searchQuery && statusFilters.size === 0 && (
                 <Button variant="outline" onClick={() => setIsDialogOpen(true)} size="sm">
                   <Plus className="h-4 w-4 mr-2" />
                   Create your first task
                 </Button>
               )}
-              {(searchQuery || statusFilter !== 'all') && (
+              {(searchQuery || statusFilters.size > 0) && (
                 <Button
                   variant="outline"
                   size="sm"
                   onClick={() => {
                     setSearchQuery('')
-                    setStatusFilter('all')
+                    setStatusFilters(new Set())
                   }}
                   className="mt-2"
                 >
