@@ -436,6 +436,11 @@ export function TaskList({ userId, projectId }: TaskListProps) {
   useEffect(() => {
     const notificationService = getNotificationService()
 
+    // Pass project names so notifications can display them
+    if (projects.length > 0) {
+      notificationService.setProjectNames(projects)
+    }
+
     // Check tasks for notifications whenever tasks change
     if (tasks.length > 0) {
       notificationService.checkTasks(tasks)
@@ -459,7 +464,8 @@ export function TaskList({ userId, projectId }: TaskListProps) {
       notificationService.stopChecking()
       window.removeEventListener('open-task', handleOpenTask)
     }
-  }, [tasks])
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tasks, projects])
 
   // Clear notification state when task is completed
   useEffect(() => {

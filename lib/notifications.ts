@@ -38,6 +38,7 @@ export class TaskNotificationService {
   private checkInterval: NodeJS.Timeout | null = null
   private notificationTime: NotificationTime = DEFAULT_NOTIFICATION_TIME
   private notificationsEnabled: boolean = true // App-level preference
+  private projectNames: Record<string, string> = {} // project_id -> name map
 
   constructor() {
     // Load notification state from localStorage
@@ -106,6 +107,14 @@ export class TaskNotificationService {
         console.warn('Failed to save notification enabled preference to localStorage:', error)
       }
     }
+  }
+
+  // Set project names map for display in notifications
+  setProjectNames(projects: { id: string; name: string }[]) {
+    this.projectNames = {}
+    projects.forEach((p) => {
+      this.projectNames[p.id] = p.name
+    })
   }
 
   // Request notification permission
@@ -219,35 +228,39 @@ export class TaskNotificationService {
 
     let title = ''
     let body = ''
-    let icon = '/favicon.ico' // You can customize this
+    let icon = '/favicon.ico'
+
+    // Get project name if available
+    const projectName = task.project_id ? this.projectNames[task.project_id] : null
 
     if (type === 'overdue') {
       const overdueDuration = now.getTime() - dueDate.getTime()
       const hoursOverdue = Math.floor(overdueDuration / (1000 * 60 * 60))
       const daysOverdue = Math.floor(hoursOverdue / 24)
 
-      title = `⚠️ Task Overdue: ${task.title}`
-      if (daysOverdue > 0) {
-        body = `This task was due ${daysOverdue} day${daysOverdue > 1 ? 's' : ''} ago`
-      } else if (hoursOverdue > 0) {
-        body = `This task was due ${hoursOverdue} hour${hoursOverdue > 1 ? 's' : ''} ago`
-      } else {
-        body = `This task is overdue`
-      }
+      title = `⚠️ ${task.title}`
+      const timePart = daysOverdue > 0
+        ? `Overdue by ${daysOverdue} day${daysOverdue > 1 ? 's' : ''}`
+        : hoursOverdue > 0
+          ? `Overdue by ${hoursOverdue} hour${hoursOverdue > 1 ? 's' : ''}`
+          : `Overdue`
+      body = projectName ? `${timePart} · ${projectName}` : timePart
     } else {
       const timeUntilDue = dueDate.getTime() - now.getTime()
       const minutesUntilDue = Math.floor(timeUntilDue / (1000 * 60))
 
-      title = `⏰ Task Due Soon: ${task.title}`
+      title = `⏰ ${task.title}`
+      let timePart = ''
       if (minutesUntilDue < 15) {
-        body = `Due in ${minutesUntilDue} minutes`
+        timePart = `Due in ${minutesUntilDue} minutes`
       } else {
         const hoursUntilDue = Math.floor(minutesUntilDue / 60)
         const remainingMinutes = minutesUntilDue % 60
-        body = remainingMinutes > 0
+        timePart = remainingMinutes > 0
           ? `Due in ${hoursUntilDue}h ${remainingMinutes}m`
           : `Due in ${hoursUntilDue} hour${hoursUntilDue > 1 ? 's' : ''}`
       }
+      body = projectName ? `${timePart} · ${projectName}` : timePart
     }
 
     try {
