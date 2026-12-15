@@ -11,9 +11,10 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Plus, Search, Eye, EyeOff, Clock, AlertCircle, Columns, ArrowUpDown, ArrowUp, ArrowDown, CheckCircle2, XCircle, Pause, Ban, Trash2, ChevronDown, ChevronUp, ListFilter } from 'lucide-react'
 import { TaskDialog } from './task-dialog'
 import { TaskDetailPanel } from './task-detail-panel'
+import { InlineSelectCell, InlineTitleCell, InlineDueDateCell, InlineCommentCell } from './inline-cells'
 import { getNotificationService } from '@/lib/notifications'
 import { format } from 'date-fns'
-import type { Database, TaskStatus } from '@/lib/database.types'
+import type { Database, TaskStatus, TaskPriority } from '@/lib/database.types'
 
 type Task = Database['public']['Tables']['tasks']['Row']
 type Activity = Database['public']['Tables']['task_activities']['Row']
@@ -78,6 +79,7 @@ export function TaskList({ userId, projectId }: TaskListProps) {
   const [bulkStatus, setBulkStatus] = useState<TaskStatus>('not_started')
   const [bulkProject, setBulkProject] = useState<string | null>(null)
   const [showOverview, setShowOverview] = useState(false) // Collapsed by default on mobile
+  const [inlineError, setInlineError] = useState<string | null>(null)
   const supabase = createClient()
 
   // Check if a task is overdue
@@ -490,6 +492,58 @@ export function TaskList({ userId, projectId }: TaskListProps) {
     fetchTasks()
   }
 
+  // Auto-dismiss inline edit errors
+  useEffect(() => {
+    if (!inlineError) return
+    const t = setTimeout(() => setInlineError(null), 5000)
+    return () => clearTimeout(t)
+  }, [inlineError])
+
+  type InlineField = Partial<Pick<Task, 'title' | 'status' | 'priority' | 'project_id' | 'due_date'>>
+
+  // Inline (in-row) edit: optimistic local update, then persist only the changed field(s).
+  // On failure, roll back and show an error. Realtime subscription refreshes afterwards.
+  const updateTaskField = async (taskId: string, changes: InlineField) => {
+    const previous = tasks.find((t) => t.id === taskId)
+    if (!previous) return
+
+    setTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, ...changes } : t)))
+
+    const { error: updateError } = await supabase.from('tasks').update(changes).eq('id', taskId)
+
+    if (updateError) {
+      console.error('Inline update failed:', updateError)
+      setTasks((prev) =>
+        prev.map((t) => {
+          if (t.id !== taskId) return t
+          const restored = Object.fromEntries(
+            Object.keys(changes).map((k) => [k, previous[k as keyof InlineField]])
+          ) as InlineField
+          return { ...t, ...restored }
+        })
+      )
+      setInlineError(`Couldn't save "${previous.title}": ${updateError.message}`)
+    }
+  }
+
+  const addInlineComment = async (task: TaskWithLastComment, content: string): Promise<boolean> => {
+    const { data, error: insertError } = await supabase
+      .from('task_activities')
+      .insert({ task_id: task.id, user_id: task.user_id, activity_type: 'comment', content })
+      .select()
+      .single()
+
+    if (insertError) {
+      console.error('Inline comment failed:', insertError)
+      setInlineError(`Couldn't add comment: ${insertError.message}`)
+      return false
+    }
+    if (data) {
+      setTasks((prev) => prev.map((t) => (t.id === task.id ? { ...t, lastComment: data } : t)))
+    }
+    return true
+  }
+
   const handleQuickTaskCreate = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!quickTaskTitle.trim() || isCreatingQuickTask) return
@@ -660,7 +714,7 @@ export function TaskList({ userId, projectId }: TaskListProps) {
 
   const stats = getStatistics()
 
-  if (loading) {
+  if (loading && tasks.length === 0) {
     return (
       <div className="flex items-center justify-center h-full">
         <div className="text-slate-500">Loading tasks...</div>
@@ -985,6 +1039,14 @@ export function TaskList({ userId, projectId }: TaskListProps) {
 
         {/* Task List */}
         <div className="flex-1 overflow-y-auto p-1.5 sm:p-4">
+          {inlineError && (
+            <div role="alert" className="mb-2 flex items-center justify-between gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs sm:text-sm text-red-700">
+              <span className="flex items-center gap-2"><AlertCircle className="h-4 w-4 flex-shrink-0" />{inlineError}</span>
+              <button type="button" onClick={() => setInlineError(null)} className="text-red-500 hover:text-red-700" aria-label="Dismiss">
+                <XCircle className="h-4 w-4" />
+              </button>
+            </div>
+          )}
           {filteredTasks.length === 0 ? (
             <div className="flex flex-col items-center justify-center h-full text-center px-4">
               <div className="text-slate-400 mb-2 text-xs sm:text-sm">
@@ -1121,72 +1183,116 @@ export function TaskList({ userId, projectId }: TaskListProps) {
                         />
                       </td>
                       <td className="pl-1.5 sm:pl-2 pr-1.5 sm:pr-4 py-1.5 sm:py-3 align-top" onClick={() => handleTaskClick(task)}>
-                        <h3 className="text-[11px] sm:text-sm font-medium text-slate-900 line-clamp-2">{task.title}</h3>
+                        <InlineTitleCell
+                          title={task.title}
+                          onSave={(title) => updateTaskField(task.id, { title })}
+                        />
                       </td>
                       <td className="px-1 sm:px-4 py-1.5 sm:py-3 align-top" onClick={() => handleTaskClick(task)}>
                         <div className="flex justify-center">
-                          <Badge className={`${statusColors[task.status]} text-[9px] sm:text-xs px-1.5 sm:px-2 py-0.5`}>
-                            {statusLabels[task.status]}
-                          </Badge>
+                          <InlineSelectCell<TaskStatus>
+                            ariaLabel="Change status"
+                            align="center"
+                            value={task.status}
+                            onChange={(status) => updateTaskField(task.id, { status })}
+                            options={(Object.keys(statusLabels) as TaskStatus[]).map((s) => ({
+                              value: s,
+                              label: (
+                                <Badge className={`${statusColors[s]} text-xs px-2 py-0.5`}>{statusLabels[s]}</Badge>
+                              ),
+                            }))}
+                          >
+                            <Badge className={`${statusColors[task.status]} text-[9px] sm:text-xs px-1.5 sm:px-2 py-0.5`}>
+                              {statusLabels[task.status]}
+                            </Badge>
+                          </InlineSelectCell>
                         </div>
                       </td>
                       {visibleColumns.priority && (
                         <td className="px-1 sm:px-4 py-1.5 sm:py-3 align-top hidden sm:table-cell" onClick={() => handleTaskClick(task)}>
-                          <div className="flex justify-center items-center space-x-2">
-                            {task.priority && priorityIcons[task.priority]}
-                            <span className="text-xs sm:text-sm capitalize text-slate-600">
-                              {task.priority || 'medium'}
-                            </span>
+                          <div className="flex justify-center">
+                            <InlineSelectCell<TaskPriority>
+                              ariaLabel="Change priority"
+                              align="center"
+                              value={task.priority || 'medium'}
+                              onChange={(priority) => updateTaskField(task.id, { priority })}
+                              options={(['urgent', 'high', 'medium', 'low'] as TaskPriority[]).map((p) => ({
+                                value: p,
+                                label: (
+                                  <>
+                                    {priorityIcons[p]}
+                                    <span className="capitalize">{p}</span>
+                                  </>
+                                ),
+                              }))}
+                            >
+                              <span className="flex items-center space-x-2">
+                                {task.priority && priorityIcons[task.priority]}
+                                <span className="text-xs sm:text-sm capitalize text-slate-600">
+                                  {task.priority || 'medium'}
+                                </span>
+                              </span>
+                            </InlineSelectCell>
                           </div>
                         </td>
                       )}
                       {visibleColumns.project && (
                         <td className="px-1 sm:px-4 py-1.5 sm:py-3 align-top hidden sm:table-cell" onClick={() => handleTaskClick(task)}>
-                          {task.project_id && projects.find(p => p.id === task.project_id) ? (
-                            <div className="flex items-center space-x-2">
-                              <div
-                                className="rounded-full flex-shrink-0"
-                                style={{
-                                  backgroundColor: projects.find(p => p.id === task.project_id)?.color,
-                                  width: '12px',
-                                  height: '12px',
-                                  minWidth: '12px',
-                                  minHeight: '12px'
-                                }}
-                              />
-                              <span className="text-xs sm:text-sm text-slate-600 truncate">
-                                {projects.find(p => p.id === task.project_id)?.name}
-                              </span>
-                            </div>
-                          ) : (
-                            <span className="text-xs sm:text-sm text-slate-400">No project</span>
-                          )}
+                          <InlineSelectCell<string | null>
+                            ariaLabel="Change project"
+                            value={task.project_id}
+                            onChange={(project_id) => updateTaskField(task.id, { project_id })}
+                            options={[
+                              ...projects.map((p) => ({
+                                value: p.id as string | null,
+                                label: (
+                                  <>
+                                    <span className="h-3 w-3 rounded-full flex-shrink-0" style={{ backgroundColor: p.color }} />
+                                    <span>{p.name}</span>
+                                  </>
+                                ),
+                              })),
+                              { value: null, label: <span className="text-slate-500">No project</span> },
+                            ]}
+                          >
+                              {task.project_id && projects.find(p => p.id === task.project_id) ? (
+                                <div className="flex items-center space-x-2">
+                                  <div
+                                    className="rounded-full flex-shrink-0"
+                                    style={{
+                                      backgroundColor: projects.find(p => p.id === task.project_id)?.color,
+                                      width: '12px',
+                                      height: '12px',
+                                      minWidth: '12px',
+                                      minHeight: '12px'
+                                    }}
+                                  />
+                                  <span className="text-xs sm:text-sm text-slate-600 truncate">
+                                    {projects.find(p => p.id === task.project_id)?.name}
+                                  </span>
+                                </div>
+                              ) : (
+                                <span className="text-xs sm:text-sm text-slate-400">No project</span>
+                              )}
+                          </InlineSelectCell>
                         </td>
                       )}
                       {visibleColumns.dueDate && (
                         <td className="px-1 sm:px-4 py-1.5 sm:py-3 align-top" onClick={() => handleTaskClick(task)}>
-                          {task.due_date ? (
-                            <div className={`flex items-center space-x-0.5 sm:space-x-2 ${isOverdue ? 'text-red-600 font-semibold' : ''}`}>
-                              {isOverdue && <AlertCircle className="h-3 w-3 sm:h-4 sm:w-4 text-red-600 flex-shrink-0" />}
-                              <span className={`text-[10px] sm:text-sm ${isOverdue ? 'text-red-600' : 'text-slate-600'}`}>
-                                {format(new Date(task.due_date), 'MMM d, yyyy')}
-                                {isOverdue && <span className="ml-0.5 sm:ml-2 text-[9px] sm:text-xs">(Overdue)</span>}
-                              </span>
-                            </div>
-                          ) : (
-                            <span className="text-[10px] sm:text-sm text-slate-400">No due date</span>
-                          )}
+                          <InlineDueDateCell
+                            dueDate={task.due_date}
+                            isOverdue={isOverdue}
+                            onSave={(due_date) => updateTaskField(task.id, { due_date })}
+                          />
                         </td>
                       )}
                       {visibleColumns.lastComment && (
                         <td className="px-1 sm:px-4 py-1.5 sm:py-3 align-top hidden lg:table-cell" onClick={() => handleTaskClick(task)}>
-                          {task.lastComment ? (
-                            <p className="text-xs sm:text-sm text-slate-600 line-clamp-1">
-                              {task.lastComment.content}
-                            </p>
-                          ) : (
-                            <span className="text-xs sm:text-sm text-slate-400">No comments</span>
-                          )}
+                          <InlineCommentCell
+                            lastComment={task.lastComment?.content ?? null}
+                            lastCommentAt={task.lastComment?.created_at ?? null}
+                            onAdd={(content) => addInlineComment(task, content)}
+                          />
                         </td>
                       )}
                     </tr>
