@@ -1,11 +1,12 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Search, ArrowUpDown } from 'lucide-react'
 import { Input } from '@/components/ui/input'
 import { TaskDetailPanel } from './task-detail-panel'
 import { TodoQuickAdd, TodoRow } from './todo-items'
 import { useTasks, type TaskWithLastComment } from './tasks-provider'
+import { usePreference, pickObject } from './preferences-provider'
 import { ActionErrorBanner, MigrationBanner, Section, useOpenTaskFromNotification } from './today-view'
 import { byDueThenCreated, dueBucket, isTodo, type DueBucket } from '@/lib/todo-utils'
 import { cn } from '@/lib/utils'
@@ -35,29 +36,17 @@ export function TodosView() {
   const { tasks, loading, error, refresh, now } = useTasks()
   const [selected, setSelected] = useState<TaskWithLastComment | null>(null)
   const [query, setQuery] = useState('')
-  const [filter, setFilter] = useState<Filter>('open')
-  const [sort, setSort] = useState<Sort>('due')
   useOpenTaskFromNotification(tasks, setSelected)
 
-  // Remember filter + sort per browser (read after mount to avoid a hydration mismatch)
-  useEffect(() => {
-    /* eslint-disable react-hooks/set-state-in-effect */
-    try {
-      const saved = JSON.parse(localStorage.getItem(PREFS_KEY) || 'null')
-      if (saved?.filter) setFilter(saved.filter)
-      if (saved?.sort) setSort(saved.sort)
-    } catch {
-      /* ignore */
+  // Filter + sort, saved to the user's account (see preferences-provider)
+  const [{ filter, sort }, setPrefs] = usePreference(PREFS_KEY, (raw) => {
+    const saved = pickObject(raw)
+    return {
+      filter: FILTERS.some((f) => f.key === saved.filter) ? (saved.filter as Filter) : ('open' as Filter),
+      sort: typeof saved.sort === 'string' && saved.sort in SORTS ? (saved.sort as Sort) : ('due' as Sort),
     }
-    /* eslint-enable react-hooks/set-state-in-effect */
-  }, [])
-  const savePrefs = (next: { filter?: Filter; sort?: Sort }) => {
-    try {
-      localStorage.setItem(PREFS_KEY, JSON.stringify({ filter, sort, ...next }))
-    } catch {
-      /* ignore */
-    }
-  }
+  })
+  const savePrefs = (next: { filter?: Filter; sort?: Sort }) => setPrefs({ filter, sort, ...next })
 
   const todos = useMemo(() => tasks.filter(isTodo), [tasks])
 
@@ -155,7 +144,6 @@ export function TodosView() {
                 value={sort}
                 onChange={(e) => {
                   const v = e.target.value as Sort
-                  setSort(v)
                   savePrefs({ sort: v })
                 }}
                 aria-label="Sort"
@@ -176,7 +164,6 @@ export function TodosView() {
                 key={f.key}
                 type="button"
                 onClick={() => {
-                  setFilter(f.key)
                   savePrefs({ filter: f.key })
                 }}
                 className={cn(

@@ -312,6 +312,7 @@ const cookieStore = await cookies()
 - **Snooze: wanted.** Implement it as moving the due date (+1h, +3h, tomorrow 9am, next Monday 9am).
 - **Reminders when the app is closed: researched, not built yet.** A free option fits the current stack: Web Push (service worker + VAPID keys + `web-push`), with subscriptions stored in Supabase and a Supabase `pg_cron` + `pg_net` job every 5 minutes calling a secured Vercel API route. Vercel Hobby cron only runs once a day, so the schedule has to live in Supabase. iPhone needs "Add to Home Screen" (iOS 16.4+).
 - **Today page ordering (2026-12-16):** each Today section has a "By time / My order" toggle (saved per browser). My order uses drag and drop (`@dnd-kit`, grip handle only) and saves positions in `tasks.sort_order` through the `set_task_sort_orders` RPC. Needs migration `005_add_sort_order.sql`. Items not arranged yet (sort_order NULL) show at the top, newest first.
+- **View preferences saved per user (2026-12-16):** task list filters/sort/columns/overview, the Today order toggles and the To-dos filter/sort are saved to the user's account in `user_preferences` (JSON per user, merged through the `merge_user_preferences` RPC) via `components/dashboard/preferences-provider.tsx` (`usePreference`). A copy is cached in the browser for instant load; the account copy wins. Needs migration `006_add_user_preferences.sql`; without it, settings are kept per browser only. Notification settings stay per browser on purpose (permission is per browser).
 
 ---
 

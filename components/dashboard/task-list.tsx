@@ -14,6 +14,7 @@ import { TaskDetailPanel } from './task-detail-panel'
 import { InlineSelectCell, InlineTitleCell, InlineDueDateCell, InlineCommentCell } from './inline-cells'
 import { useTasks, type TaskWithLastComment } from './tasks-provider'
 import { isTodo } from '@/lib/todo-utils'
+import { usePreference, pickObject } from './preferences-provider'
 import { format } from 'date-fns'
 import type { Database, TaskStatus, TaskPriority } from '@/lib/database.types'
 
@@ -39,6 +40,10 @@ const statusLabels = {
   blocked: 'Blocked',
   on_hold: 'On Hold',
 }
+
+const DEFAULT_COLUMNS = { priority: true, project: true, dueDate: true, lastComment: true }
+const SORT_COLUMNS = ['title', 'status', 'priority', 'project', 'dueDate', 'created'] as const
+type SortColumn = (typeof SORT_COLUMNS)[number]
 
 const priorityIcons = {
   urgent: <AlertCircle className="h-4 w-4 text-red-500" />,
@@ -68,26 +73,15 @@ export function TaskList({ userId, projectId }: TaskListProps) {
   const [filteredTasks, setFilteredTasks] = useState<TaskWithLastComment[]>([])
   const [bulkLoading, setBulkLoading] = useState(false)
   const [localError, setError] = useState<string | null>(null)
-  const [showCompleted, setShowCompleted] = useState(true)
   const [searchQuery, setSearchQuery] = useState('')
-  const [statusFilters, setStatusFilters] = useState<Set<TaskStatus>>(new Set())
   const [isDialogOpen, setIsDialogOpen] = useState(false)
   const [selectedTask, setSelectedTask] = useState<Task | null>(null)
-  const [visibleColumns, setVisibleColumns] = useState({
-    priority: true,
-    project: true,
-    dueDate: true,
-    lastComment: true,
-  })
-  const [sortBy, setSortBy] = useState<'title' | 'status' | 'priority' | 'project' | 'dueDate' | 'created'>('created')
-  const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc')
   const [quickTaskTitle, setQuickTaskTitle] = useState('')
   const [isCreatingQuickTask, setIsCreatingQuickTask] = useState(false)
   const [selectedTaskIds, setSelectedTaskIds] = useState<Set<string>>(new Set())
   const [bulkAction, setBulkAction] = useState<'status' | 'project' | 'delete' | null>(null)
   const [bulkStatus, setBulkStatus] = useState<TaskStatus>('not_started')
   const [bulkProject, setBulkProject] = useState<string | null>(null)
-  const [showOverview, setShowOverview] = useState(false) // Collapsed by default on mobile
   const supabase = createClient()
 
   // Check if a task is overdue
@@ -96,51 +90,45 @@ export function TaskList({ userId, projectId }: TaskListProps) {
     return new Date(task.due_date) < now
   }
 
-  // Load column preferences from localStorage
-  useEffect(() => {
-    try {
-      const savedColumns = localStorage.getItem('taskListColumns')
-      if (savedColumns) {
-        setVisibleColumns(JSON.parse(savedColumns))
-      }
-    } catch (error) {
-      console.warn('Failed to load column preferences from localStorage:', error)
+  // View preferences, saved to the user's account (see preferences-provider)
+  const [visibleColumns, setVisibleColumns] = usePreference('taskListColumns', (raw) => {
+    const saved = pickObject(raw)
+    const out = { ...DEFAULT_COLUMNS }
+    for (const key of Object.keys(out) as (keyof typeof out)[]) {
+      if (typeof saved[key] === 'boolean') out[key] = saved[key] as boolean
     }
-
-    try {
-      const savedSort = localStorage.getItem('taskListSort')
-      if (savedSort) {
-        const { sortBy: savedSortBy, sortOrder: savedSortOrder } = JSON.parse(savedSort)
-        setSortBy(savedSortBy)
-        setSortOrder(savedSortOrder)
-      }
-    } catch (error) {
-      console.warn('Failed to load sort preferences from localStorage:', error)
+    return out
+  })
+  const [{ sortBy, sortOrder }, setSort] = usePreference('taskListSort', (raw) => {
+    const saved = pickObject(raw)
+    return {
+      sortBy: SORT_COLUMNS.includes(saved.sortBy as SortColumn) ? (saved.sortBy as SortColumn) : 'created',
+      sortOrder: saved.sortOrder === 'asc' ? 'asc' : ('desc' as 'asc' | 'desc'),
     }
-
-    // Load overview visibility preference (default collapsed on mobile)
-    try {
-      const savedShowOverview = localStorage.getItem('taskListShowOverview')
-      if (savedShowOverview !== null) {
-        setShowOverview(JSON.parse(savedShowOverview))
-      }
-    } catch (error) {
-      console.warn('Failed to load overview preference from localStorage:', error)
+  })
+  const [{ statusFilters, showCompleted }, setFilters] = usePreference<
+    { statusFilters: Set<TaskStatus>; showCompleted: boolean },
+    { statuses: TaskStatus[]; showCompleted: boolean }
+  >('taskListFilters', (raw) => {
+    const saved = pickObject(raw)
+    const valid = Object.keys(statusLabels) as TaskStatus[]
+    const statuses = Array.isArray(saved.statuses) ? (saved.statuses as TaskStatus[]) : []
+    return {
+      statusFilters: new Set(statuses.filter((st) => valid.includes(st))),
+      showCompleted: typeof saved.showCompleted === 'boolean' ? saved.showCompleted : true,
     }
-  }, [])
+  })
+  // Overview is collapsed by default on mobile
+  const [showOverview, setShowOverview] = usePreference('taskListShowOverview', (raw) => raw === true)
 
-  // Save column preferences to localStorage
+  // Stored as { statuses: TaskStatus[], showCompleted } (a Set can't be saved as JSON)
+  const saveFilters = (statuses: Set<TaskStatus>, completed: boolean) =>
+    setFilters({ statuses: [...statuses], showCompleted: completed })
+  const updateStatusFilters = (statuses: Set<TaskStatus>) => saveFilters(statuses, showCompleted)
+  const updateShowCompleted = (completed: boolean) => saveFilters(statusFilters, completed)
+
   const toggleColumn = (column: keyof typeof visibleColumns) => {
-    const newVisibleColumns = {
-      ...visibleColumns,
-      [column]: !visibleColumns[column],
-    }
-    setVisibleColumns(newVisibleColumns)
-    try {
-      localStorage.setItem('taskListColumns', JSON.stringify(newVisibleColumns))
-    } catch (error) {
-      console.warn('Failed to save column preferences to localStorage:', error)
-    }
+    setVisibleColumns({ ...visibleColumns, [column]: !visibleColumns[column] })
   }
 
   // Handle column header click for sorting
@@ -155,13 +143,7 @@ export function TaskList({ userId, projectId }: TaskListProps) {
       newSortOrder = (column === 'created' || column === 'dueDate') ? 'desc' : 'asc'
     }
 
-    setSortBy(column)
-    setSortOrder(newSortOrder)
-    try {
-      localStorage.setItem('taskListSort', JSON.stringify({ sortBy: column, sortOrder: newSortOrder }))
-    } catch (error) {
-      console.warn('Failed to save sort preferences to localStorage:', error)
-    }
+    setSort({ sortBy: column, sortOrder: newSortOrder })
   }
 
   // Get sort icon for column header
@@ -530,7 +512,7 @@ export function TaskList({ userId, projectId }: TaskListProps) {
                         } else {
                           newFilters.delete(status)
                         }
-                        setStatusFilters(newFilters)
+                        updateStatusFilters(newFilters)
                       }}
                     >
                       {statusLabels[status]}
@@ -545,7 +527,7 @@ export function TaskList({ userId, projectId }: TaskListProps) {
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => setShowCompleted(!showCompleted)}
+                onClick={() => updateShowCompleted(!showCompleted)}
                 className="h-8 px-2 sm:px-3 text-xs sm:text-sm"
               >
                 {showCompleted ? (
@@ -626,13 +608,7 @@ export function TaskList({ userId, projectId }: TaskListProps) {
               {/* Toggle button for mobile */}
               <button
                 onClick={() => {
-                  const newValue = !showOverview
-                  setShowOverview(newValue)
-                  try {
-                    localStorage.setItem('taskListShowOverview', JSON.stringify(newValue))
-                  } catch (error) {
-                    console.warn('Failed to save overview preference to localStorage:', error)
-                  }
+                  setShowOverview(!showOverview)
                 }}
                 className="w-full sm:hidden flex items-center justify-between p-2 bg-slate-50 rounded-lg border border-slate-200 mb-2 hover:bg-slate-100 transition-colors"
               >
@@ -812,7 +788,7 @@ export function TaskList({ userId, projectId }: TaskListProps) {
                   size="sm"
                   onClick={() => {
                     setSearchQuery('')
-                    setStatusFilters(new Set())
+                    updateStatusFilters(new Set())
                   }}
                   className="mt-2"
                 >
