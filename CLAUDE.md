@@ -306,6 +306,13 @@ const cookieStore = await cookies()
 - [ ] Drag-and-drop task reordering
 - [ ] Task assignment (multi-user)
 
+### Decisions & notes for later (2026-12-14)
+- **Recurring tasks: not needed for now.** Daily workflow is "add a task, carry it forward by moving the due date, mark done", same as Slack reminders. Revisit only if real repeats show up.
+- **Reminder time = due date.** No separate per-task reminder field; moving the due date is the snooze/reschedule. The `reminder_date` column and `reminders` table stay unused.
+- **Snooze: wanted.** Implement it as moving the due date (+1h, +3h, tomorrow 9am, next Monday 9am).
+- **Reminders when the app is closed: researched, not built yet.** A free option fits the current stack: Web Push (service worker + VAPID keys + `web-push`), with subscriptions stored in Supabase and a Supabase `pg_cron` + `pg_net` job every 5 minutes calling a secured Vercel API route. Vercel Hobby cron only runs once a day, so the schedule has to live in Supabase. iPhone needs "Add to Home Screen" (iOS 16.4+).
+- **Today page ordering (2026-12-16):** each Today section has a "By time / My order" toggle (saved per browser). My order uses drag and drop (`@dnd-kit`, grip handle only) and saves positions in `tasks.sort_order` through the `set_task_sort_orders` RPC. Needs migration `005_add_sort_order.sql`. Items not arranged yet (sort_order NULL) show at the top, newest first.
+
 ---
 
 ## Testing the Application

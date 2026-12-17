@@ -1,13 +1,17 @@
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
-import { DashboardNav } from '@/components/dashboard/nav'
+import { DashboardNav, type DashboardView } from '@/components/dashboard/nav'
 import { TaskList } from '@/components/dashboard/task-list'
+import { TodayView } from '@/components/dashboard/today-view'
+import { TodosView } from '@/components/dashboard/todos-view'
+import { TasksProvider } from '@/components/dashboard/tasks-provider'
 import { NotificationBanner } from '@/components/dashboard/notification-banner'
+import { DocumentTitle } from '@/components/dashboard/document-title'
 
 export default async function DashboardPage({
   searchParams,
 }: {
-  searchParams: Promise<{ project?: string }>
+  searchParams: Promise<{ project?: string; view?: string }>
 }) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
@@ -18,16 +22,27 @@ export default async function DashboardPage({
 
   const resolvedParams = await searchParams
   const projectId = resolvedParams.project || null
+  // A project link always shows the task list; otherwise default to Today
+  const view: DashboardView = projectId
+    ? 'tasks'
+    : resolvedParams.view === 'tasks' || resolvedParams.view === 'todos'
+    ? resolvedParams.view
+    : 'today'
 
   return (
-    <div className="flex flex-col h-screen bg-slate-50">
-      <NotificationBanner />
-      <div className="flex flex-1 overflow-hidden relative">
-        <DashboardNav user={user} selectedProjectId={projectId} />
-        <main className="flex-1 overflow-hidden w-full md:w-auto">
-          <TaskList userId={user.id} projectId={projectId} />
-        </main>
+    <TasksProvider userId={user.id}>
+      <DocumentTitle view={view} />
+      <div className="flex flex-col h-screen bg-slate-50">
+        <NotificationBanner />
+        <div className="flex flex-1 overflow-hidden relative">
+          <DashboardNav user={user} selectedProjectId={projectId} view={view} />
+          <main className="flex-1 overflow-hidden w-full md:w-auto">
+            {view === 'today' && <TodayView />}
+            {view === 'todos' && <TodosView />}
+            {view === 'tasks' && <TaskList userId={user.id} projectId={projectId} />}
+          </main>
+        </div>
       </div>
-    </div>
+    </TasksProvider>
   )
 }
