@@ -5,6 +5,7 @@ import { TaskList } from '@/components/dashboard/task-list'
 import { TodayView } from '@/components/dashboard/today-view'
 import { TodosView } from '@/components/dashboard/todos-view'
 import { TasksProvider } from '@/components/dashboard/tasks-provider'
+import { PreferencesProvider } from '@/components/dashboard/preferences-provider'
 import { NotificationBanner } from '@/components/dashboard/notification-banner'
 import { DocumentTitle } from '@/components/dashboard/document-title'
 
@@ -30,6 +31,7 @@ export default async function DashboardPage({
     : 'today'
 
   return (
+    <PreferencesProvider userId={user.id}>
     <TasksProvider userId={user.id}>
       <DocumentTitle view={view} />
       <div className="flex flex-col h-screen bg-slate-50">
@@ -44,5 +46,6 @@ export default async function DashboardPage({
         </div>
       </div>
     </TasksProvider>
+    </PreferencesProvider>
   )
 }

@@ -9,6 +9,7 @@ import { InlineDueDateCell, InlineSelectCell, InlineCommentCell } from './inline
 import { TodoQuickAdd, TodoRow, SnoozeMenu, friendlyDue } from './todo-items'
 import { SortableList } from './sortable-list'
 import { useTasks, type TaskWithLastComment } from './tasks-provider'
+import { usePreference, pickObject } from './preferences-provider'
 import { byDueThenCreated, byManualOrder, computeReorder, completedToday, dueBucket, isDueTodayOrOverdue, isOverdue, isTodo, type DueBucket } from '@/lib/todo-utils'
 import { cn } from '@/lib/utils'
 import type { TaskStatus } from '@/lib/database.types'
@@ -137,29 +138,14 @@ interface TodayPrefs {
 const PREFS_KEY = 'todayViewPrefs'
 const DEFAULT_PREFS: TodayPrefs = { todos: 'time', tasks: 'time' }
 
+// Saved to the user's account (see preferences-provider)
 function useTodayPrefs() {
-  const [prefs, setPrefs] = useState<TodayPrefs>(DEFAULT_PREFS)
-  useEffect(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem(PREFS_KEY) ?? 'null')
-      // Reading browser storage after mount (not available during SSR)
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      if (saved) setPrefs({ ...DEFAULT_PREFS, ...saved })
-    } catch {
-      /* ignore */
-    }
-  }, [])
-  const update = (key: keyof TodayPrefs, value: OrderMode) => {
-    setPrefs((prev) => {
-      const next = { ...prev, [key]: value }
-      try {
-        localStorage.setItem(PREFS_KEY, JSON.stringify(next))
-      } catch {
-        /* ignore */
-      }
-      return next
-    })
-  }
+  const [prefs, setPrefs] = usePreference<TodayPrefs>(PREFS_KEY, (raw) => {
+    const saved = pickObject(raw)
+    const mode = (v: unknown): OrderMode => (v === 'mine' ? 'mine' : 'time')
+    return { todos: mode(saved.todos ?? DEFAULT_PREFS.todos), tasks: mode(saved.tasks ?? DEFAULT_PREFS.tasks) }
+  })
+  const update = (key: keyof TodayPrefs, value: OrderMode) => setPrefs({ ...prefs, [key]: value })
   return [prefs, update] as const
 }
 
