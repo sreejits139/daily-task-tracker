@@ -7,7 +7,8 @@ import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Badge } from '@/components/ui/badge'
-import { X, Trash2, MessageSquare, Clock, AlertCircle, Copy } from 'lucide-react'
+import { X, Trash2, MessageSquare, Clock, AlertCircle, Copy, AlarmClock, CheckCircle2 } from 'lucide-react'
+import { SNOOZE_OPTIONS } from '@/lib/todo-utils'
 import { format } from 'date-fns'
 import type { Database, TaskStatus, TaskPriority, ActivityType } from '@/lib/database.types'
 
@@ -45,6 +46,7 @@ const priorityIcons = {
 }
 
 export function TaskDetailPanel({ task, onClose, onUpdate }: TaskDetailPanelProps) {
+  const isTodoItem = task.kind === 'todo'
   const [isEditing, setIsEditing] = useState(false)
   const [title, setTitle] = useState(task.title)
   const [description, setDescription] = useState(task.description || '')
@@ -100,8 +102,10 @@ export function TaskDetailPanel({ task, onClose, onUpdate }: TaskDetailPanelProp
     fetchActivities()
   }, [task.id])
 
-  // Sync local state when task prop changes
+  // Sync local state when task prop changes (not while editing: background
+  // refreshes, e.g. on tab focus or realtime events, would wipe unsaved edits)
   useEffect(() => {
+    if (isEditing) return
     setTitle(task.title)
     setDescription(task.description || '')
     setStatus(task.status)
@@ -118,7 +122,7 @@ export function TaskDetailPanel({ task, onClose, onUpdate }: TaskDetailPanelProp
     } else {
       setDueDate('')
     }
-  }, [task])
+  }, [task, isEditing])
 
   const handleSave = async () => {
     setLoading(true)
@@ -131,14 +135,16 @@ export function TaskDetailPanel({ task, onClose, onUpdate }: TaskDetailPanelProp
       dueDateISO = localDate.toISOString()
     }
 
-    const updatePayload = {
-      title,
-      description: description || null,
-      status,
-      priority,
-      due_date: dueDateISO,
-      project_id: projectId,
-    }
+    const updatePayload = isTodoItem
+      ? { title, description: description || null, due_date: dueDateISO }
+      : {
+          title,
+          description: description || null,
+          status,
+          priority,
+          due_date: dueDateISO,
+          project_id: projectId,
+        }
 
     try {
       const { data, error } = await supabase
@@ -170,8 +176,18 @@ export function TaskDetailPanel({ task, onClose, onUpdate }: TaskDetailPanelProp
     }
   }
 
+  // One-click actions that save immediately (snooze / done) without entering edit mode
+  const quickUpdate = async (changes: Database['public']['Tables']['tasks']['Update']) => {
+    setLoading(true)
+    setSaveError(null)
+    const { error } = await supabase.from('tasks').update(changes).eq('id', task.id)
+    setLoading(false)
+    if (error) setSaveError(error.message)
+    else onUpdate()
+  }
+
   const handleDelete = async () => {
-    if (!confirm('Are you sure you want to delete this task?')) return
+    if (!confirm(`Are you sure you want to delete this ${isTodoItem ? 'to-do' : 'task'}?`)) return
 
     setLoading(true)
     try {
@@ -199,6 +215,8 @@ export function TaskDetailPanel({ task, onClose, onUpdate }: TaskDetailPanelProp
         status: 'not_started', // Reset status for the copy
         priority: task.priority,
         project_id: task.project_id,
+        // Only send `kind` for to-dos so duplicating still works before migration 004
+        ...(task.kind === 'todo' ? { kind: 'todo' as const } : {}),
         due_date: null, // Don't copy due date to avoid duplicate deadlines
       })
 
@@ -299,8 +317,15 @@ export function TaskDetailPanel({ task, onClose, onUpdate }: TaskDetailPanelProp
 
       {/* Content */}
       <div className="flex-1 overflow-y-auto p-4 space-y-6">
+        {isTodoItem && (
+          <div className="flex items-center gap-2">
+            <Badge className="bg-indigo-100 text-indigo-700">To-do</Badge>
+            {task.status === 'complete' && <Badge className={statusColors.complete}>Done</Badge>}
+          </div>
+        )}
+
         {/* Status & Priority */}
-        <div className="space-y-3">
+        <div className={isTodoItem ? 'hidden' : 'space-y-3'}>
           <div>
             <label className="text-sm font-medium text-slate-700 mb-1 block">Status</label>
             {isEditing ? (
@@ -412,7 +437,7 @@ export function TaskDetailPanel({ task, onClose, onUpdate }: TaskDetailPanelProp
 
         {/* Due Date */}
         <div>
-          <label className="text-sm font-medium text-slate-700 mb-1 block">Due Date</label>
+          <label className="text-sm font-medium text-slate-700 mb-1 block">{isTodoItem ? 'Remind me' : 'Due Date'}</label>
           {isEditing ? (
             <Input
               type="datetime-local"
@@ -421,8 +446,29 @@ export function TaskDetailPanel({ task, onClose, onUpdate }: TaskDetailPanelProp
             />
           ) : (
             <p className="text-sm text-slate-600">
-              {task.due_date ? format(new Date(task.due_date), 'PPp') : 'No due date'}
+              {task.due_date ? format(new Date(task.due_date), 'PPp') : isTodoItem ? 'No reminder' : 'No due date'}
             </p>
+          )}
+          {!isEditing && task.status !== 'complete' && (
+            <div className="mt-2">
+              <p className="mb-1 flex items-center gap-1 text-xs text-slate-500">
+                <AlarmClock className="h-3.5 w-3.5" /> Snooze
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {SNOOZE_OPTIONS.map((o) => (
+                  <Button
+                    key={o.key}
+                    variant="outline"
+                    size="sm"
+                    className="h-7 px-2 text-xs"
+                    disabled={loading}
+                    onClick={() => quickUpdate({ due_date: o.get().toISOString() })}
+                  >
+                    {o.label}
+                  </Button>
+                ))}
+              </div>
+            </div>
           )}
         </div>
 
@@ -508,16 +554,27 @@ export function TaskDetailPanel({ task, onClose, onUpdate }: TaskDetailPanelProp
             setIsEditing(true)
             setSaveError(null)
           }} className="w-full">
-            Edit Task
+            {isTodoItem ? 'Edit To-do' : 'Edit Task'}
+          </Button>
+        )}
+        {isTodoItem && !isEditing && (
+          <Button
+            variant="outline"
+            onClick={() => quickUpdate({ status: task.status === 'complete' ? 'not_started' : 'complete' })}
+            disabled={loading}
+            className="w-full"
+          >
+            <CheckCircle2 className="h-4 w-4 mr-2" />
+            {task.status === 'complete' ? 'Mark as not done' : 'Mark as done'}
           </Button>
         )}
         <Button variant="outline" onClick={handleDuplicate} disabled={loading} className="w-full">
           <Copy className="h-4 w-4 mr-2" />
-          Duplicate Task
+          {isTodoItem ? 'Duplicate' : 'Duplicate Task'}
         </Button>
         <Button variant="destructive" onClick={handleDelete} disabled={loading} className="w-full">
           <Trash2 className="h-4 w-4 mr-2" />
-          Delete Task
+          {isTodoItem ? 'Delete' : 'Delete Task'}
         </Button>
       </div>
     </div>

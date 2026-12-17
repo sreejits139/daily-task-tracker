@@ -8,6 +8,7 @@ export type Json =
 
 export type TaskStatus = 'not_started' | 'in_progress' | 'complete' | 'blocked' | 'on_hold'
 export type TaskPriority = 'low' | 'medium' | 'high' | 'urgent'
+export type TaskKind = 'task' | 'todo'
 export type ActivityType = 'comment' | 'status_change' | 'created' | 'updated' | 'completed' | 'reopened'
 
 export interface Database {
@@ -53,6 +54,9 @@ export interface Database {
           completed_at: string | null
           created_at: string
           updated_at: string
+          kind: TaskKind
+          /** Manual position for "My order" (migration 005). Null = not arranged yet. */
+          sort_order?: number | null
         }
         Insert: {
           id?: string
@@ -67,6 +71,8 @@ export interface Database {
           completed_at?: string | null
           created_at?: string
           updated_at?: string
+          kind?: TaskKind
+          sort_order?: number | null
         }
         Update: {
           id?: string
@@ -81,6 +87,8 @@ export interface Database {
           completed_at?: string | null
           created_at?: string
           updated_at?: string
+          kind?: TaskKind
+          sort_order?: number | null
         }
       }
       task_activities: {

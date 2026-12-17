@@ -13,6 +13,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
+import { SNOOZE_OPTIONS } from '@/lib/todo-utils'
 
 // ---------------------------------------------------------------------------
 // Shared helpers
@@ -37,7 +38,7 @@ function toLocalInputValue(iso: string | null): string {
  * clipped by the table's horizontal-scroll container. Closes on outside click
  * and Escape (both treated as "cancel").
  */
-function CellPopover({
+export function CellPopover({
   anchor,
   onClose,
   children,
@@ -263,10 +264,16 @@ export function InlineDueDateCell({
   dueDate,
   isOverdue,
   onSave,
+  children,
+  label = 'Due date',
 }: {
   dueDate: string | null
   isOverdue: boolean
   onSave: (iso: string | null) => void
+  /** Optional custom display for the cell button (defaults to the formatted date). */
+  children?: ReactNode
+  /** Heading shown in the popover. */
+  label?: string
 }) {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null)
   // Date and time are separate inputs so picking just a date is enough to save
@@ -313,7 +320,7 @@ export function InlineDueDateCell({
         aria-expanded={!!anchor}
         onClick={(e) => (anchor ? close() : open(e.currentTarget))}
       >
-        {dueDate ? (
+        {children ?? (dueDate ? (
           <span className={`flex items-center space-x-0.5 sm:space-x-2 ${isOverdue ? 'text-red-600 font-semibold' : ''}`}>
             {isOverdue && <AlertCircle className="h-3 w-3 sm:h-4 sm:w-4 text-red-600 flex-shrink-0" />}
             <span className={`text-[10px] sm:text-sm ${isOverdue ? 'text-red-600' : 'text-slate-600'}`}>
@@ -323,7 +330,7 @@ export function InlineDueDateCell({
           </span>
         ) : (
           <span className="text-[10px] sm:text-sm text-slate-400">No due date</span>
-        )}
+        ))}
       </CellButton>
 
       {anchor && (
@@ -336,7 +343,7 @@ export function InlineDueDateCell({
             }}
             className="space-y-3"
           >
-            <label className="block text-xs font-medium text-slate-500">Due date</label>
+            <label className="block text-xs font-medium text-slate-500">{label}</label>
             <div className="flex gap-1.5">
               <input
                 type="date"
@@ -359,19 +366,38 @@ export function InlineDueDateCell({
                 ['Today', 0],
                 ['Tomorrow', 1],
                 ['Next week', 7],
-              ].map(([label, days]) => (
+              ].map(([text, days]) => (
                 <Button
-                  key={label}
+                  key={text}
                   type="button"
                   variant="outline"
                   size="sm"
                   className="h-7 px-2 text-xs"
                   onClick={() => shortcut(days as number)}
                 >
-                  {label}
+                  {text}
                 </Button>
               ))}
             </div>
+            {dueDate && (
+              <div>
+                <p className="mb-1.5 text-xs font-medium text-slate-500">Snooze</p>
+                <div className="flex flex-wrap gap-1.5">
+                  {SNOOZE_OPTIONS.map((o) => (
+                    <Button
+                      key={o.key}
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-7 px-2 text-xs"
+                      onClick={() => save(o.get().toISOString())}
+                    >
+                      {o.label}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+            )}
             <div className="flex items-center justify-between gap-2 border-t border-slate-100 pt-3">
               <Button
                 type="button"
@@ -408,10 +434,15 @@ export function InlineCommentCell({
   lastComment,
   lastCommentAt,
   onAdd,
+  children,
+  placeholder = 'Add a comment and press Enter...',
 }: {
   lastComment: string | null
   lastCommentAt: string | null
   onAdd: (content: string) => Promise<boolean>
+  /** Optional custom display for the cell button (defaults to the comment text). */
+  children?: ReactNode
+  placeholder?: string
 }) {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null)
   const [draft, setDraft] = useState('')
@@ -438,11 +469,11 @@ export function InlineCommentCell({
         aria-expanded={!!anchor}
         onClick={(e) => (anchor ? close() : setAnchor(e.currentTarget))}
       >
-        {lastComment ? (
+        {children ?? (lastComment ? (
           <p className="text-xs sm:text-sm text-slate-600 line-clamp-1">{lastComment}</p>
         ) : (
           <span className="text-xs sm:text-sm text-slate-400">No comments</span>
-        )}
+        ))}
       </CellButton>
 
       {anchor && (
@@ -469,7 +500,7 @@ export function InlineCommentCell({
                 autoFocus
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
-                placeholder="Add a comment and press Enter..."
+                placeholder={placeholder}
                 disabled={posting}
                 className="flex-1 min-w-0 rounded-md border border-slate-300 px-2 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-slate-400"
               />

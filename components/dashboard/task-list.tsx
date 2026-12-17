@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useMemo } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -12,17 +12,12 @@ import { Plus, Search, Eye, EyeOff, Clock, AlertCircle, Columns, ArrowUpDown, Ar
 import { TaskDialog } from './task-dialog'
 import { TaskDetailPanel } from './task-detail-panel'
 import { InlineSelectCell, InlineTitleCell, InlineDueDateCell, InlineCommentCell } from './inline-cells'
-import { getNotificationService } from '@/lib/notifications'
+import { useTasks, type TaskWithLastComment } from './tasks-provider'
+import { isTodo } from '@/lib/todo-utils'
 import { format } from 'date-fns'
 import type { Database, TaskStatus, TaskPriority } from '@/lib/database.types'
 
 type Task = Database['public']['Tables']['tasks']['Row']
-type Activity = Database['public']['Tables']['task_activities']['Row']
-type Project = Database['public']['Tables']['projects']['Row']
-
-interface TaskWithLastComment extends Task {
-  lastComment?: Activity
-}
 
 interface TaskListProps {
   userId: string
@@ -53,17 +48,31 @@ const priorityIcons = {
 }
 
 export function TaskList({ userId, projectId }: TaskListProps) {
-  const [tasks, setTasks] = useState<TaskWithLastComment[]>([])
+  const {
+    tasks: allTasks,
+    projects,
+    loading,
+    error,
+    refresh: fetchTasks,
+    updateTask,
+    addComment,
+    actionError: inlineError,
+    clearActionError,
+    now,
+  } = useTasks()
+  // This view shows project tasks only (to-dos live on Today / To-dos)
+  const tasks = useMemo(
+    () => allTasks.filter((t) => !isTodo(t) && (!projectId || t.project_id === projectId)),
+    [allTasks, projectId]
+  )
   const [filteredTasks, setFilteredTasks] = useState<TaskWithLastComment[]>([])
-  const [loading, setLoading] = useState(true)
   const [bulkLoading, setBulkLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [localError, setError] = useState<string | null>(null)
   const [showCompleted, setShowCompleted] = useState(true)
   const [searchQuery, setSearchQuery] = useState('')
   const [statusFilters, setStatusFilters] = useState<Set<TaskStatus>>(new Set())
   const [isDialogOpen, setIsDialogOpen] = useState(false)
   const [selectedTask, setSelectedTask] = useState<Task | null>(null)
-  const [projects, setProjects] = useState<Project[]>([])
   const [visibleColumns, setVisibleColumns] = useState({
     priority: true,
     project: true,
@@ -79,15 +88,12 @@ export function TaskList({ userId, projectId }: TaskListProps) {
   const [bulkStatus, setBulkStatus] = useState<TaskStatus>('not_started')
   const [bulkProject, setBulkProject] = useState<string | null>(null)
   const [showOverview, setShowOverview] = useState(false) // Collapsed by default on mobile
-  const [inlineError, setInlineError] = useState<string | null>(null)
   const supabase = createClient()
 
   // Check if a task is overdue
   const isTaskOverdue = (task: Task) => {
     if (!task.due_date || task.status === 'complete') return false
-    const now = new Date()
-    const dueDate = new Date(task.due_date)
-    return dueDate < now
+    return new Date(task.due_date) < now
   }
 
   // Load column preferences from localStorage
@@ -168,194 +174,6 @@ export function TaskList({ userId, projectId }: TaskListProps) {
       : <ArrowDown className="h-4 w-4 text-slate-700" />
   }
 
-  const fetchProjects = async () => {
-    const { data } = await supabase
-      .from('projects')
-      .select('*')
-      .eq('user_id', userId)
-      .order('name', { ascending: true })
-
-    if (data) {
-      setProjects(data)
-    }
-  }
-
-  useEffect(() => {
-    fetchProjects()
-  }, [userId])
-
-  const fetchTasks = async () => {
-    if (!userId) {
-      console.error('No userId provided to TaskList')
-      setError('No user ID provided')
-      setLoading(false)
-      return
-    }
-
-    setLoading(true)
-    setError(null)
-    try {
-      // Try using the optimized database function first
-      const { data, error: fetchError } = await supabase
-        .rpc('get_tasks_with_last_comment', { p_user_id: userId })
-
-      if (fetchError) {
-        // Fallback to regular queries if RPC function doesn't exist (migration not run)
-        console.log('Using standard query method (RPC function not available)')
-
-        // Build query with conditional project filter
-        let query = supabase
-          .from('tasks')
-          .select('*')
-          .eq('user_id', userId)
-
-        if (projectId) {
-          query = query.eq('project_id', projectId)
-        }
-
-        const { data: tasksData, error: tasksError } = await query
-          .order('created_at', { ascending: false })
-
-        if (tasksError) {
-          console.error('Error fetching tasks:', tasksError)
-          setError(tasksError.message || 'Failed to fetch tasks')
-          return
-        }
-
-        if (tasksData && tasksData.length > 0) {
-          const taskIds = tasksData.map(task => task.id)
-
-          const { data: allComments } = await supabase
-            .from('task_activities')
-            .select('*')
-            .in('task_id', taskIds)
-            .eq('activity_type', 'comment')
-            .order('created_at', { ascending: false })
-
-          const lastCommentByTask = new Map<string, Activity>()
-          allComments?.forEach((comment) => {
-            if (!lastCommentByTask.has(comment.task_id)) {
-              lastCommentByTask.set(comment.task_id, comment)
-            }
-          })
-
-          const tasksWithComments = tasksData.map((task) => ({
-            ...task,
-            lastComment: lastCommentByTask.get(task.id) || undefined,
-          }))
-
-          setTasks(tasksWithComments)
-        } else {
-          setTasks(tasksData || [])
-        }
-      } else if (data) {
-        // Filter by project if needed (RPC function doesn't filter by project)
-        let filteredData = data
-        if (projectId) {
-          filteredData = data.filter((row: any) => row.project_id === projectId)
-        }
-
-        // Transform the RPC result into our expected structure
-        const tasksWithComments = filteredData.map((row: any) => ({
-          id: row.id,
-          user_id: row.user_id,
-          project_id: row.project_id,
-          title: row.title,
-          description: row.description,
-          status: row.status,
-          priority: row.priority,
-          due_date: row.due_date,
-          reminder_date: row.reminder_date,
-          completed_at: row.completed_at,
-          created_at: row.created_at,
-          updated_at: row.updated_at,
-          lastComment: row.last_comment_id ? {
-            id: row.last_comment_id,
-            content: row.last_comment_content,
-            created_at: row.last_comment_created_at,
-            task_id: row.id,
-            user_id: row.user_id,
-            activity_type: 'comment' as const,
-            old_value: null,
-            new_value: null,
-          } : undefined,
-        }))
-        setTasks(tasksWithComments)
-      }
-    } catch (err) {
-      console.error('Exception fetching tasks:', err)
-      setError(err instanceof Error ? err.message : 'Failed to load tasks')
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  useEffect(() => {
-    fetchTasks()
-
-    // Subscribe to real-time changes for tasks
-    const tasksChannel = supabase
-      .channel('tasks-changes')
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'tasks',
-          filter: `user_id=eq.${userId}`,
-        },
-        () => {
-          fetchTasks()
-        }
-      )
-      .subscribe()
-
-    // Subscribe to real-time changes for task activities (comments)
-    const activitiesChannel = supabase
-      .channel('activities-changes')
-      .on(
-        'postgres_changes',
-        {
-          event: 'INSERT',
-          schema: 'public',
-          table: 'task_activities',
-          filter: `user_id=eq.${userId}`,
-        },
-        () => {
-          fetchTasks()
-        }
-      )
-      .subscribe()
-
-    // Subscribe to real-time changes for projects
-    const projectsChannel = supabase
-      .channel('projects-changes-list')
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'projects',
-          filter: `user_id=eq.${userId}`,
-        },
-        () => {
-          fetchProjects()
-        }
-      )
-      .subscribe()
-
-    return () => {
-      supabase.removeChannel(tasksChannel)
-      supabase.removeChannel(activitiesChannel)
-      supabase.removeChannel(projectsChannel)
-    }
-  }, [userId])
-
-  // Separate effect to refetch tasks when projectId changes
-  useEffect(() => {
-    fetchTasks()
-  }, [projectId])
-
   useEffect(() => {
     let filtered = tasks
 
@@ -422,62 +240,30 @@ export function TaskList({ userId, projectId }: TaskListProps) {
     setFilteredTasks(sorted)
   }, [tasks, showCompleted, searchQuery, statusFilters, sortBy, sortOrder, projects])
 
-  // Update selectedTask when tasks refresh
+  // Update selectedTask when tasks refresh (search every item: the panel may show a
+  // to-do or another project's task opened from a notification)
   useEffect(() => {
     if (selectedTask) {
-      const updatedTask = tasks.find((t) => t.id === selectedTask.id)
+      const updatedTask = allTasks.find((t) => t.id === selectedTask.id)
       if (updatedTask) {
         setSelectedTask(updatedTask)
       } else {
         setSelectedTask(null) // Close panel if task was deleted
       }
     }
-  }, [tasks])
+  }, [allTasks])
 
-  // Notification system integration
+  // Open the task detail when a browser notification for it is clicked
   useEffect(() => {
-    const notificationService = getNotificationService()
-
-    // Pass project names so notifications can display them
-    if (projects.length > 0) {
-      notificationService.setProjectNames(projects)
-    }
-
-    // Check tasks for notifications whenever tasks change
-    if (tasks.length > 0) {
-      notificationService.checkTasks(tasks)
-    }
-
-    // Start periodic checking
-    notificationService.startChecking(tasks, fetchTasks)
-
-    // Listen for notification clicks to open task detail
     const handleOpenTask = (event: Event) => {
       const customEvent = event as CustomEvent<{ taskId: string }>
-      const task = tasks.find((t) => t.id === customEvent.detail.taskId)
-      if (task) {
-        setSelectedTask(task)
-      }
+      // Notifications cover every item (to-dos, other projects), not just this filtered list
+      const task = allTasks.find((t) => t.id === customEvent.detail.taskId)
+      if (task) setSelectedTask(task)
     }
-
     window.addEventListener('open-task', handleOpenTask)
-
-    return () => {
-      notificationService.stopChecking()
-      window.removeEventListener('open-task', handleOpenTask)
-    }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tasks, projects])
-
-  // Clear notification state when task is completed
-  useEffect(() => {
-    const notificationService = getNotificationService()
-    tasks.forEach((task) => {
-      if (task.status === 'complete') {
-        notificationService.clearTaskNotification(task.id)
-      }
-    })
-  }, [tasks])
+    return () => window.removeEventListener('open-task', handleOpenTask)
+  }, [allTasks])
 
   const handleTaskCreated = () => {
     setIsDialogOpen(false)
@@ -492,57 +278,15 @@ export function TaskList({ userId, projectId }: TaskListProps) {
     fetchTasks()
   }
 
-  // Auto-dismiss inline edit errors
-  useEffect(() => {
-    if (!inlineError) return
-    const t = setTimeout(() => setInlineError(null), 5000)
-    return () => clearTimeout(t)
-  }, [inlineError])
-
   type InlineField = Partial<Pick<Task, 'title' | 'status' | 'priority' | 'project_id' | 'due_date'>>
 
-  // Inline (in-row) edit: optimistic local update, then persist only the changed field(s).
-  // On failure, roll back and show an error. Realtime subscription refreshes afterwards.
-  const updateTaskField = async (taskId: string, changes: InlineField) => {
-    const previous = tasks.find((t) => t.id === taskId)
-    if (!previous) return
-
-    setTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, ...changes } : t)))
-
-    const { error: updateError } = await supabase.from('tasks').update(changes).eq('id', taskId)
-
-    if (updateError) {
-      console.error('Inline update failed:', updateError)
-      setTasks((prev) =>
-        prev.map((t) => {
-          if (t.id !== taskId) return t
-          const restored = Object.fromEntries(
-            Object.keys(changes).map((k) => [k, previous[k as keyof InlineField]])
-          ) as InlineField
-          return { ...t, ...restored }
-        })
-      )
-      setInlineError(`Couldn't save "${previous.title}": ${updateError.message}`)
-    }
+  // Inline (in-row) edit: optimistic update with rollback, handled by the shared provider.
+  const updateTaskField = (taskId: string, changes: InlineField) => {
+    const task = tasks.find((t) => t.id === taskId)
+    if (task) updateTask(task, changes)
   }
 
-  const addInlineComment = async (task: TaskWithLastComment, content: string): Promise<boolean> => {
-    const { data, error: insertError } = await supabase
-      .from('task_activities')
-      .insert({ task_id: task.id, user_id: task.user_id, activity_type: 'comment', content })
-      .select()
-      .single()
-
-    if (insertError) {
-      console.error('Inline comment failed:', insertError)
-      setInlineError(`Couldn't add comment: ${insertError.message}`)
-      return false
-    }
-    if (data) {
-      setTasks((prev) => prev.map((t) => (t.id === task.id ? { ...t, lastComment: data } : t)))
-    }
-    return true
-  }
+  const addInlineComment = (task: TaskWithLastComment, content: string) => addComment(task, content)
 
   const handleQuickTaskCreate = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -722,11 +466,11 @@ export function TaskList({ userId, projectId }: TaskListProps) {
     )
   }
 
-  if (error) {
+  if (error || localError) {
     return (
       <div className="flex flex-col items-center justify-center h-full">
-        <div className="text-red-500 mb-4">Error: {error}</div>
-        <Button onClick={fetchTasks}>Retry</Button>
+        <div className="text-red-500 mb-4">Error: {error || localError}</div>
+        <Button onClick={() => { setError(null); fetchTasks() }}>Retry</Button>
       </div>
     )
   }
@@ -1042,7 +786,7 @@ export function TaskList({ userId, projectId }: TaskListProps) {
           {inlineError && (
             <div role="alert" className="mb-2 flex items-center justify-between gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs sm:text-sm text-red-700">
               <span className="flex items-center gap-2"><AlertCircle className="h-4 w-4 flex-shrink-0" />{inlineError}</span>
-              <button type="button" onClick={() => setInlineError(null)} className="text-red-500 hover:text-red-700" aria-label="Dismiss">
+              <button type="button" onClick={clearActionError} className="text-red-500 hover:text-red-700" aria-label="Dismiss">
                 <XCircle className="h-4 w-4" />
               </button>
             </div>

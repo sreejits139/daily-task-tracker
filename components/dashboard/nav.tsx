@@ -4,7 +4,8 @@ import { useState, useEffect } from 'react'
 import { useRouter, usePathname, useSearchParams } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
-import { CheckSquare, LogOut, Plus, User as UserIcon, Settings2, Menu, X } from 'lucide-react'
+import { CheckSquare, LogOut, Plus, User as UserIcon, Settings2, Menu, X, Sun, ListTodo } from 'lucide-react'
+import { useTasks } from './tasks-provider'
 import { ProjectDialog } from './project-dialog'
 import { UserProfileDialog } from './user-profile-dialog'
 import { ManageProjectsDialog } from './manage-projects-dialog'
@@ -13,12 +14,30 @@ import type { Database } from '@/lib/database.types'
 
 type Project = Database['public']['Tables']['projects']['Row']
 
+export type DashboardView = 'today' | 'todos' | 'tasks'
+
 interface DashboardNavProps {
   user: User
   selectedProjectId?: string | null
+  view: DashboardView
 }
 
-export function DashboardNav({ user, selectedProjectId }: DashboardNavProps) {
+function CountBadge({ count, overdue }: { count: number; overdue: number }) {
+  if (count === 0) return null
+  return (
+    <span
+      className={`ml-auto hidden sm:inline-flex min-w-[1.25rem] justify-center rounded-full px-1.5 text-[11px] font-semibold leading-5 ${
+        overdue > 0 ? 'bg-red-100 text-red-700' : 'bg-slate-200 text-slate-700'
+      }`}
+      title={overdue > 0 ? `${overdue} overdue` : undefined}
+    >
+      {count}
+    </span>
+  )
+}
+
+export function DashboardNav({ user, selectedProjectId, view }: DashboardNavProps) {
+  const { counts } = useTasks()
   const router = useRouter()
   const pathname = usePathname()
   const searchParams = useSearchParams()
@@ -69,12 +88,17 @@ export function DashboardNav({ user, selectedProjectId }: DashboardNavProps) {
   const handleProjectSelect = (projectId: string | null) => {
     setIsMobileMenuOpen(false) // Close mobile menu on selection
     if (projectId === null) {
-      // "All Tasks" - remove project param
-      router.push(pathname)
+      // "All Tasks"
+      router.push(`${pathname}?view=tasks`)
     } else {
       // Specific project - add project param
       router.push(`${pathname}?project=${projectId}`)
     }
+  }
+
+  const handleViewSelect = (next: 'today' | 'todos') => {
+    setIsMobileMenuOpen(false)
+    router.push(next === 'today' ? pathname : `${pathname}?view=todos`)
   }
 
   const handleSignOut = async () => {
@@ -127,7 +151,31 @@ export function DashboardNav({ user, selectedProjectId }: DashboardNavProps) {
       <div className="flex-1 p-2 sm:p-4 overflow-y-auto">
         <div className="space-y-2">
           <Button
-            variant={selectedProjectId === null ? 'secondary' : 'ghost'}
+            variant={view === 'today' ? 'secondary' : 'ghost'}
+            className="relative w-full justify-center sm:justify-start px-2 sm:px-4"
+            onClick={() => handleViewSelect('today')}
+            title="Today"
+          >
+            <Sun className="h-4 w-4 sm:mr-2" />
+            <span className="hidden sm:inline">Today</span>
+            <CountBadge count={counts.today} overdue={counts.todayOverdue} />
+            {counts.todayOverdue > 0 && <span className="sm:hidden absolute top-1 right-1 h-2 w-2 rounded-full bg-red-500" />}
+          </Button>
+          <Button
+            variant={view === 'todos' ? 'secondary' : 'ghost'}
+            className="relative w-full justify-center sm:justify-start px-2 sm:px-4"
+            onClick={() => handleViewSelect('todos')}
+            title="To-dos"
+          >
+            <ListTodo className="h-4 w-4 sm:mr-2" />
+            <span className="hidden sm:inline">To-dos</span>
+            <CountBadge count={counts.todos} overdue={counts.todosOverdue} />
+          </Button>
+
+          <div className="my-2 border-t border-slate-200" />
+
+          <Button
+            variant={view === 'tasks' && selectedProjectId === null ? 'secondary' : 'ghost'}
             className="w-full justify-center sm:justify-start px-2 sm:px-4"
             onClick={() => handleProjectSelect(null)}
             title="All Tasks"

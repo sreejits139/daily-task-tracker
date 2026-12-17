@@ -8,6 +8,8 @@ interface NotificationState {
   [taskId: string]: {
     lastNotified: number
     type: 'upcoming' | 'overdue'
+    /** Due date at the time we notified; a changed (e.g. snoozed) due date resets the cooldown */
+    dueDate?: string
   }
 }
 
@@ -187,6 +189,11 @@ export class TaskNotificationService {
       return true
     }
 
+    // Due date moved (snoozed / rescheduled) since we last notified: treat as new
+    if (state.dueDate && new Date(state.dueDate).getTime() !== new Date(task.due_date).getTime()) {
+      return true
+    }
+
     // If notification type changed (e.g., upcoming -> overdue), allow
     if (state.type !== type) {
       return true
@@ -199,10 +206,11 @@ export class TaskNotificationService {
   }
 
   // Mark task as notified
-  private markNotified(taskId: string, type: 'upcoming' | 'overdue') {
+  private markNotified(taskId: string, type: 'upcoming' | 'overdue', dueDate?: string | null) {
     this.notificationState[taskId] = {
       lastNotified: Date.now(),
       type,
+      dueDate: dueDate ?? undefined,
     }
     this.saveState()
   }
@@ -228,7 +236,7 @@ export class TaskNotificationService {
 
     let title = ''
     let body = ''
-    let icon = '/favicon.ico'
+    const icon = '/notification-icon.png'
 
     // Get project name if available
     const projectName = task.project_id ? this.projectNames[task.project_id] : null
@@ -263,6 +271,9 @@ export class TaskNotificationService {
       body = projectName ? `${timePart} · ${projectName}` : timePart
     }
 
+    // The browser always adds the site address; this names the app in the text itself
+    body = `${body}\nDaily Task Tracker`
+
     try {
       const notification = new Notification(title, {
         body,
@@ -284,7 +295,7 @@ export class TaskNotificationService {
         notification.close()
       }
 
-      this.markNotified(task.id, type)
+      this.markNotified(task.id, type, task.due_date)
     } catch (error) {
       console.error('Failed to send notification:', error)
     }
