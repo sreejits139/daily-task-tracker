@@ -3,10 +3,12 @@
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import type { Database } from '@/lib/database.types'
+import { applyChange, byPosition, planAdd, planMove, textKey, type ListChange, type ListItem } from '@/lib/list-changes'
+import { ListOutbox, type SendResult } from '@/lib/list-outbox'
 
 export type List = Database['public']['Tables']['lists']['Row']
-export type ListItem = Database['public']['Tables']['list_items']['Row']
 export type ListMember = Database['public']['Tables']['list_members']['Row']
+export type { ListItem }
 
 export interface ListNotice {
   text: string
@@ -18,21 +20,33 @@ interface ListsContextValue {
   lists: List[]
   loading: boolean
   error: string | null
+  /** Items and section titles, in order. */
   itemsFor: (listId: string) => ListItem[]
+  /** Items without the section titles. */
+  itemCount: (listId: string) => number
   /** Ticked (still needed) items in a list. */
   tickedCount: (listId: string) => number
   /** People a list is shared with. Only filled in for lists you own. */
   membersFor: (listId: string) => ListMember[]
+  /** Changes waiting for a connection; 0 while saving works normally. */
+  waitingCount: number
   refresh: () => Promise<void>
   createList: (name: string) => Promise<{ id: string } | { error: string }>
   renameList: (list: List, name: string) => Promise<string | null>
   deleteList: (list: List) => Promise<boolean>
+  restoreList: (listId: string) => Promise<string | null>
   removeMember: (listId: string, memberId: string) => Promise<boolean>
-  addItems: (listId: string, texts: string[]) => Promise<boolean>
-  updateItem: (item: ListItem, changes: Partial<Pick<ListItem, 'text' | 'checked'>>) => Promise<boolean>
-  deleteItem: (item: ListItem) => Promise<boolean>
-  untickAll: (listId: string) => Promise<boolean>
-  moveItem: (listId: string, from: number, to: number) => Promise<boolean>
+  /** Returns the id of the first item added or already there. */
+  addItems: (listId: string, texts: string[], sectionId?: string | null) => string | null
+  /** Returns the id of the new (or existing) section. */
+  addSection: (listId: string, name: string) => string
+  setItemsChecked: (ids: string[], checked: boolean) => void
+  /** `item` as it was when editing started, so a change by someone else is noticed. */
+  editItem: (item: ListItem, text: string) => void
+  deleteItem: (item: ListItem) => void
+  restoreItem: (item: ListItem) => void
+  untickAll: (listId: string) => void
+  moveItem: (listId: string, itemId: string, ontoId: string) => void
   notice: ListNotice | null
   showNotice: (notice: ListNotice | null) => void
 }
@@ -47,19 +61,24 @@ export function useLists() {
 
 const PAGE = 1000 // Supabase returns at most 1000 rows per request
 const MAX_ITEM_LENGTH = 500
-const MIGRATION_HINT =
-  'Lists need a one-time database update: run supabase/migrations/007_add_lists.sql in the Supabase SQL Editor.'
+const TIMEOUT_MS = 15000 // a weak signal can leave a request hanging for minutes
+const migrationHint = (file: string) =>
+  `Lists need a one-time database update: run supabase/migrations/${file} in the Supabase SQL Editor.`
 
 export function friendlyListError(message: string) {
-  if (/PGRST20[25]|42P01|could not find the (table|function)|relation .* does not exist/i.test(message)) return MIGRATION_HINT
-  if (/fetch|network|load failed/i.test(message)) return 'No connection. Check your signal and try again.'
+  if (/PGRST202|could not find the function|deleted_list/i.test(message)) return migrationHint('008_lists_sync_sections.sql')
+  if (/PGRST205|42P01|could not find the table|relation .* does not exist/i.test(message)) return migrationHint('007_add_lists.sql')
+  if (/list_no_access|row-level security/i.test(message)) return 'This list was deleted or is no longer shared with you.'
+  if (/fetch|network|load failed|abort/i.test(message)) return 'No connection. Check your signal and try again.'
   return message
 }
 
-const byPosition = (a: ListItem, b: ListItem) =>
-  a.sort_order - b.sort_order || b.created_at.localeCompare(a.created_at) || a.id.localeCompare(b.id)
+interface RequestError {
+  message: string
+  code?: string
+}
 
-const sameText = (text: string) => text.trim().toLowerCase()
+const errorText = (e: RequestError) => `${e.code ?? ''} ${e.message}`.trim()
 
 /** crypto.randomUUID only exists on https/localhost; this also works when testing over local Wi-Fi. */
 function newId() {
@@ -70,6 +89,25 @@ function newId() {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`
 }
 
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
+
+/** Runs a request that gives up after TIMEOUT_MS. */
+async function withTimeout<T>(run: (signal: AbortSignal) => PromiseLike<T>): Promise<T> {
+  const controller = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort()
+      reject(new Error('Network timeout'))
+    }, TIMEOUT_MS)
+  })
+  try {
+    return await Promise.race([run(controller.signal), timeout])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 export function ListsProvider({ userId, children }: { userId: string; children: ReactNode }) {
   const supabase = useMemo(() => createClient(), [])
   const channelId = useId()
@@ -78,69 +116,182 @@ export function ListsProvider({ userId, children }: { userId: string; children: 
   const [members, setMembers] = useState<ListMember[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [notice, showNotice] = useState<ListNotice | null>(null)
+  const [waitingCount, setWaitingCount] = useState(0)
+  const [notice, setNotice] = useState<ListNotice | null>(null)
 
-  // Latest items, updated together with state so quick taps never work from old data
-  const itemsRef = useRef<ListItem[]>([])
-  const changeItems = useCallback((fn: (prev: ListItem[]) => ListItem[]) => {
-    itemsRef.current = fn(itemsRef.current)
+  // Deletes the visible notice can undo; quick deletes in a row share one Undo
+  const undoable = useRef<ListItem[]>([])
+  const showNotice = useCallback((next: ListNotice | null) => {
+    undoable.current = []
+    setNotice(next)
+  }, [])
+
+  useEffect(() => {
+    if (!notice) return
+    const t = setTimeout(() => showNotice(null), 6000)
+    return () => clearTimeout(t)
+  }, [notice, showNotice])
+
+  // ---- items: last server copy + unsaved changes (see lib/list-changes.ts) ----
+
+  const serverItems = useRef<ListItem[]>([])
+  const itemsRef = useRef<ListItem[]>([]) // what is on screen, for quick taps in a row
+  const outboxRef = useRef<ListOutbox | null>(null)
+  // Goes up when something is saved: a copy requested before that may be older
+  const saveVersion = useRef(0)
+
+  const showItems = useCallback(() => {
+    const changes = outboxRef.current?.changes ?? []
+    itemsRef.current = changes.reduce(applyChange, serverItems.current)
     setItems(itemsRef.current)
+    setWaitingCount(outboxRef.current?.waiting ? changes.length : 0)
   }, [])
 
   // ---- loading ----
-  // While a save is in flight (or if one started mid-load) the loaded copy may be
-  // older than the screen, so it is dropped and loaded again once saves finish.
-  const pendingSaves = useRef(0)
-  const saveVersion = useRef(0)
+
   const loadId = useRef(0)
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const refreshRef = useRef<() => Promise<void>>(async () => {})
 
-  const scheduleRefresh = useCallback(() => {
+  const scheduleRefresh = useCallback((delay: number = 300) => {
     if (refreshTimer.current) clearTimeout(refreshTimer.current)
-    refreshTimer.current = setTimeout(() => void refreshRef.current(), 300)
+    refreshTimer.current = setTimeout(() => void refreshRef.current(), delay)
   }, [])
 
   const refresh = useCallback(async () => {
-    if (pendingSaves.current > 0) return // the save schedules a refresh when it finishes
     const version = saveVersion.current
     const thisLoad = ++loadId.current
 
-    const loadItems = async () => {
+    const loadItems = async (signal: AbortSignal) => {
       const all: ListItem[] = []
       for (let from = 0; ; from += PAGE) {
-        const { data, error: qError } = await supabase.from('list_items').select('*').order('id').range(from, from + PAGE - 1)
+        const { data, error: qError } = await supabase
+          .from('list_items')
+          .select('*')
+          .order('id')
+          .range(from, from + PAGE - 1)
+          .abortSignal(signal)
         if (qError) return { data: null, error: qError }
         all.push(...((data ?? []) as ListItem[]))
         if (!data || data.length < PAGE) return { data: all, error: null }
       }
     }
-    const [listsRes, itemsRes, membersRes] = await Promise.all([
-      supabase.from('lists').select('*').order('name'),
-      loadItems(),
-      supabase.from('list_members').select('*').order('email'),
-    ])
 
-    if (thisLoad !== loadId.current) return // a newer load is on its way
-    if (version !== saveVersion.current) {
-      if (pendingSaves.current === 0) scheduleRefresh()
-      return
+    let failed: RequestError | null = null
+    try {
+      const [listsRes, itemsRes, membersRes] = await withTimeout((signal) =>
+        Promise.all([
+          supabase.from('lists').select('*').order('name').abortSignal(signal),
+          loadItems(signal),
+          supabase.from('list_members').select('*').order('email').abortSignal(signal),
+        ])
+      )
+      if (thisLoad !== loadId.current) return // a newer load is on its way
+      if (version !== saveVersion.current) return scheduleRefresh()
+      failed = listsRes.error ?? itemsRes.error ?? membersRes.error
+      if (!failed) {
+        setLists((listsRes.data ?? []) as List[])
+        setMembers((membersRes.data ?? []) as ListMember[])
+        serverItems.current = itemsRes.data ?? []
+        showItems()
+      }
+    } catch (e) {
+      if (thisLoad !== loadId.current) return
+      failed = { message: e instanceof Error ? e.message : 'Network error' }
     }
-    const failed = listsRes.error ?? itemsRes.error ?? membersRes.error
-    if (failed) {
-      setError(friendlyListError(`${failed.code ?? ''} ${failed.message}`))
-    } else {
-      setError(null)
-      setLists((listsRes.data ?? []) as List[])
-      changeItems(() => itemsRes.data ?? [])
-      setMembers((membersRes.data ?? []) as ListMember[])
-    }
+    setError(failed ? friendlyListError(errorText(failed)) : null)
     setLoading(false)
-  }, [supabase, changeItems, scheduleRefresh])
+    if (failed) scheduleRefresh(5000)
+  }, [supabase, showItems, scheduleRefresh])
 
   useEffect(() => {
     refreshRef.current = refresh
   }, [refresh])
+
+  // ---- saving item changes ----
+
+  useEffect(() => {
+    const request = (change: ListChange, signal: AbortSignal) => {
+      const p_age_ms = Math.max(0, Date.now() - change.at)
+      const call = (name: string, args: Record<string, unknown>) => supabase.rpc(name, args).abortSignal(signal)
+      switch (change.type) {
+        case 'add':
+          return call('add_list_items', {
+            p_list_id: change.listId,
+            p_items: change.items.map(({ id, text, checked, is_heading, sort_order }) => ({ id, text, checked, is_heading, sort_order })),
+            p_age_ms,
+          })
+        case 'check':
+          return call('set_list_items_checked', { p_ids: change.ids, p_checked: change.checked, p_age_ms })
+        case 'text':
+          return call('edit_list_item', {
+            p_id: change.item.id,
+            p_text: change.text,
+            p_base: change.item.text,
+            p_copy_id: change.copyId,
+            p_age_ms,
+          })
+        case 'delete':
+          return call('delete_list_item', { p_id: change.id, p_age_ms })
+        case 'restore':
+          return call('restore_list_item', { p_id: change.item.id, p_age_ms })
+        case 'place':
+          return call('set_list_item_orders', { p_ids: change.ids, p_orders: change.orders })
+      }
+    }
+
+    const send = async (change: ListChange): Promise<SendResult> => {
+      try {
+        const res = await withTimeout(async (signal) => {
+          // Without a session the request would count as "not allowed" and be dropped
+          const { data } = await supabase.auth.getSession()
+          return data.session ? request(change, signal) : null
+        })
+        if (!res) return { status: 'retry' }
+        if (!res.error) {
+          if (change.type === 'add') return { status: 'saved', applied: true, renamed: res.data ?? {} }
+          if (change.type === 'text') {
+            if (res.data === 'kept_both') {
+              showNotice({ text: `Someone else also changed "${change.item.text}", so both versions were kept.` })
+            } else if (res.data === 'restored') {
+              showNotice({ text: `"${change.text}" had been deleted by someone else, so it was put back.` })
+            } else if (res.data === 'gone') {
+              showNotice({ text: `"${change.text}" wasn't saved: the item is no longer there.` })
+            }
+            return { status: 'saved', applied: res.data === 'saved' || res.data === 'restored' }
+          }
+          if (change.type === 'delete' && res.data === 'kept') {
+            showNotice({ text: 'An item you deleted was changed by someone else afterwards, so it was kept.' })
+            return { status: 'saved', applied: false }
+          }
+          if (change.type === 'restore') return { status: 'saved', applied: res.data === 'restored' }
+          return { status: 'saved', applied: true }
+        }
+        const { status } = res
+        const code = res.error.code ?? ''
+        if (!status || status === 401 || status === 408 || status === 429) return { status: 'retry' }
+        if (status >= 500) return { status: 'retry', serverError: /^[0-9A-Z]{5}$/.test(code) }
+        showNotice({ text: `Not saved: ${friendlyListError(errorText(res.error))}` })
+        return { status: 'rejected' }
+      } catch {
+        return { status: 'retry' }
+      }
+    }
+
+    const outbox = new ListOutbox({
+      userId,
+      send,
+      onUpdate: showItems,
+      onSettled: (change, result) => {
+        saveVersion.current++
+        if (result.status === 'saved' && result.applied) serverItems.current = applyChange(serverItems.current, change)
+        scheduleRefresh()
+      },
+    })
+    outboxRef.current = outbox
+    outbox.start()
+    return () => outbox.stop()
+  }, [supabase, userId, showItems, showNotice, scheduleRefresh])
 
   useEffect(() => {
     // Async load: state is only set after the network round-trip
@@ -148,22 +299,28 @@ export function ListsProvider({ userId, children }: { userId: string; children: 
     void refresh()
     // No user filter: Row Level Security only sends rows this person can see.
     // Deletes only carry an id, so any delete just triggers a reload.
+    const onEvent = () => scheduleRefresh()
     const channel = supabase
       .channel(`lists-provider-${channelId}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'lists' }, scheduleRefresh)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'list_items' }, scheduleRefresh)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'list_members' }, scheduleRefresh)
-      .subscribe()
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'lists' }, onEvent)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'list_items' }, onEvent)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'list_members' }, onEvent)
+      .subscribe((status) => {
+        // Also after a reconnect: changes made meanwhile were not announced
+        if (status === 'SUBSCRIBED') scheduleRefresh()
+      })
     return () => {
       supabase.removeChannel(channel)
       if (refreshTimer.current) clearTimeout(refreshTimer.current)
     }
   }, [supabase, channelId, refresh, scheduleRefresh])
 
-  // Reload when the app comes back to the front or the signal returns
+  // Save and reload when the app comes back to the front or the signal returns
   useEffect(() => {
     const onBack = () => {
-      if (document.visibilityState === 'visible') void refresh()
+      if (document.visibilityState !== 'visible') return
+      void outboxRef.current?.retryNow()
+      void refresh()
     }
     document.addEventListener('visibilitychange', onBack)
     window.addEventListener('online', onBack)
@@ -173,33 +330,20 @@ export function ListsProvider({ userId, children }: { userId: string; children: 
     }
   }, [refresh])
 
-  useEffect(() => {
-    if (!notice) return
-    const t = setTimeout(() => showNotice(null), 6000)
-    return () => clearTimeout(t)
-  }, [notice])
+  // ---- lists and sharing: need a connection, shown once saved ----
 
-  // ---- changes: shown immediately, undone if the save fails ----
-
-  const save = useCallback(
-    async (request: () => PromiseLike<{ error: { message: string; code?: string } | null }>, rollback?: () => void) => {
-      pendingSaves.current++
-      saveVersion.current++
+  const saveNow = useCallback(
+    async (request: (signal: AbortSignal) => PromiseLike<{ error: RequestError | null }>): Promise<string | null> => {
       let message: string | null = null
       try {
-        const { error: sError } = await request()
-        if (sError) message = `${sError.code ?? ''} ${sError.message}`.trim()
+        const { error: sError } = await withTimeout(request)
+        if (sError) message = friendlyListError(errorText(sError))
       } catch (e) {
-        message = e instanceof Error ? e.message : 'Something went wrong'
+        message = friendlyListError(e instanceof Error ? e.message : 'Something went wrong')
       }
-      pendingSaves.current--
-      saveVersion.current++
-      if (message !== null) {
-        rollback?.()
-        showNotice({ text: `Not saved: ${friendlyListError(message)}` })
-      }
-      if (pendingSaves.current === 0) scheduleRefresh()
-      return message === null
+      saveVersion.current++ // a load that started earlier must not undo this on screen
+      scheduleRefresh()
+      return message
     },
     [scheduleRefresh]
   )
@@ -207,78 +351,103 @@ export function ListsProvider({ userId, children }: { userId: string; children: 
   const createList = useCallback(
     async (name: string) => {
       const id = newId()
-      const { data, error: cError } = await supabase.from('lists').insert({ id, name: name.trim() }).select().single()
-      if (cError) return { error: friendlyListError(`${cError.code} ${cError.message}`) }
-      // Show it before opening it; a load that started earlier must not drop it again
-      saveVersion.current++
-      const created = data as List
-      setLists((prev) => [...prev.filter((l) => l.id !== id), created].sort((a, b) => a.name.localeCompare(b.name)))
-      scheduleRefresh()
+      let created: List | null = null
+      const failed = await saveNow(async (signal) => {
+        const res = await supabase.from('lists').insert({ id, name: name.trim() }).select().abortSignal(signal).single()
+        created = res.data as List | null
+        return res
+      })
+      if (failed || !created) return { error: failed ?? 'Something went wrong' }
+      const list: List = created
+      setLists((prev) => [...prev.filter((l) => l.id !== id), list].sort((a, b) => a.name.localeCompare(b.name)))
       return { id }
     },
-    [supabase, scheduleRefresh]
+    [supabase, saveNow]
   )
 
   const renameList = useCallback(
     async (list: List, name: string) => {
-      const { error: rError } = await supabase.from('lists').update({ name: name.trim() }).eq('id', list.id)
-      if (rError) return friendlyListError(`${rError.code} ${rError.message}`)
-      setLists((prev) => prev.map((l) => (l.id === list.id ? { ...l, name: name.trim() } : l)))
-      scheduleRefresh()
-      return null
+      const failed = await saveNow((signal) =>
+        supabase.from('lists').update({ name: name.trim() }).eq('id', list.id).abortSignal(signal)
+      )
+      if (!failed) setLists((prev) => prev.map((l) => (l.id === list.id ? { ...l, name: name.trim() } : l)))
+      return failed
     },
-    [supabase, scheduleRefresh]
+    [supabase, saveNow]
   )
 
   const deleteList = useCallback(
     async (list: List) => {
-      const ok = await save(() => supabase.from('lists').delete().eq('id', list.id))
-      if (ok) setLists((prev) => prev.filter((l) => l.id !== list.id))
-      return ok
+      const failed = await saveNow((signal) => supabase.from('lists').delete().eq('id', list.id).abortSignal(signal))
+      if (failed) showNotice({ text: `Not deleted: ${failed}` })
+      else setLists((prev) => prev.filter((l) => l.id !== list.id))
+      return !failed
     },
-    [supabase, save]
+    [supabase, saveNow, showNotice]
+  )
+
+  const restoreList = useCallback(
+    async (listId: string) => {
+      const failed = await saveNow((signal) => supabase.rpc('restore_list', { p_id: listId }).abortSignal(signal))
+      if (!failed) await refresh()
+      return failed
+    },
+    [supabase, saveNow, refresh]
   )
 
   const removeMember = useCallback(
     async (listId: string, memberId: string) => {
-      const ok = await save(() => supabase.from('list_members').delete().eq('list_id', listId).eq('user_id', memberId))
-      if (ok) {
-        setMembers((prev) => prev.filter((m) => !(m.list_id === listId && m.user_id === memberId)))
-        if (memberId === userId) setLists((prev) => prev.filter((l) => l.id !== listId))
+      const failed = await saveNow((signal) =>
+        supabase.from('list_members').delete().eq('list_id', listId).eq('user_id', memberId).abortSignal(signal)
+      )
+      if (failed) {
+        showNotice({ text: `Not saved: ${failed}` })
+        return false
       }
-      return ok
+      setMembers((prev) => prev.filter((m) => !(m.list_id === listId && m.user_id === memberId)))
+      if (memberId === userId) setLists((prev) => prev.filter((l) => l.id !== listId))
+      return true
     },
-    [supabase, save, userId]
+    [supabase, saveNow, showNotice, userId]
   )
 
-  const setChecked = useCallback(
-    async (ids: string[], checked: boolean) => {
-      const idSet = new Set(ids)
-      const flip = (value: boolean) =>
-        changeItems((prev) => prev.map((i) => (idSet.has(i.id) ? { ...i, checked: value } : i)))
-      flip(checked)
-      return save(async () => {
-        // In chunks: the ids travel in the request URL
-        for (let n = 0; n < ids.length; n += 100) {
-          const res = await supabase.from('list_items').update({ checked }).in('id', ids.slice(n, n + 100))
-          if (res.error) return res
-        }
-        return { error: null }
-      }, () => flip(!checked))
-    },
-    [supabase, save, changeItems]
-  )
+  // ---- item changes: shown immediately, saved in the background ----
+
+  const orderedItems = (listId: string) => itemsRef.current.filter((i) => i.list_id === listId).sort(byPosition)
+
+  const setItemsChecked = useCallback((ids: string[], checked: boolean) => {
+    if (ids.length > 0) outboxRef.current?.add({ changeId: newId(), at: Date.now(), type: 'check', ids, checked })
+  }, [])
+
+  const place = useCallback((ids: string[], orders: number[]) => {
+    outboxRef.current?.add({ changeId: newId(), at: Date.now(), type: 'place', ids, orders })
+  }, [])
+
+  const insertItems = useCallback((listId: string, texts: string[], orders: number[], isHeading: boolean) => {
+    const now = new Date()
+    const added: ListItem[] = texts.map((text, n) => ({
+      id: newId(),
+      list_id: listId,
+      text,
+      checked: !isHeading,
+      is_heading: isHeading,
+      sort_order: orders[n],
+      created_at: now.toISOString(),
+    }))
+    outboxRef.current?.add({ changeId: newId(), at: now.getTime(), type: 'add', listId, items: added })
+    return added
+  }, [])
 
   const addItems = useCallback(
-    async (listId: string, texts: string[]) => {
-      const current = itemsRef.current.filter((i) => i.list_id === listId)
-      const known = new Map(current.map((i) => [sameText(i.text), i]))
+    (listId: string, texts: string[], sectionId: string | null = null) => {
+      const current = orderedItems(listId)
+      const known = new Map(current.filter((i) => !i.is_heading).map((i) => [textKey(i.text), i]))
       const fresh: string[] = []
       const existing: ListItem[] = []
       const seen = new Set<string>()
       for (const raw of texts) {
-        const text = raw.trim().slice(0, MAX_ITEM_LENGTH)
-        const key = sameText(text)
+        const text = raw.trim().slice(0, MAX_ITEM_LENGTH).trim()
+        const key = textKey(text)
         if (!key || seen.has(key)) continue
         seen.add(key)
         const match = known.get(key)
@@ -286,116 +455,88 @@ export function ListsProvider({ userId, children }: { userId: string; children: 
         else fresh.push(text)
       }
 
-      const jobs: Promise<boolean>[] = []
+      let firstId = existing[0]?.id ?? null
       if (fresh.length > 0) {
-        // New items go to the top, keeping the order they were typed or pasted in
-        const top = current.length ? Math.min(...current.map((i) => i.sort_order)) : 0
-        const rows = fresh.map((text, n) => ({
-          id: newId(),
-          list_id: listId,
-          text,
-          checked: true,
-          sort_order: top - fresh.length + n,
-        }))
-        const ids = new Set(rows.map((r) => r.id))
-        const created_at = new Date().toISOString()
-        changeItems((prev) => [...prev, ...rows.map((r) => ({ ...r, created_at }))])
-        jobs.push(
-          save(
-            () => supabase.from('list_items').insert(rows),
-            () => changeItems((prev) => prev.filter((i) => !ids.has(i.id)))
-          )
-        )
+        // At the top, keeping the order they were typed or pasted in
+        const plan = planAdd(current, sectionId, fresh.length)
+        if (plan.place) place(plan.place.ids, plan.place.orders)
+        firstId = insertItems(listId, fresh, plan.orders, false)[0].id
       }
       const toTick = existing.filter((i) => !i.checked).map((i) => i.id)
-      if (toTick.length > 0) jobs.push(setChecked(toTick, true))
+      setItemsChecked(toTick, true)
 
       if (existing.length === 1 && fresh.length === 0) {
         showNotice({ text: `"${existing[0].text}" was already on the list${toTick.length ? ', so it is now ticked' : ' and ticked'}.` })
       } else if (fresh.length + existing.length > 1) {
         const already = existing.length ? `, ${existing.length} already on the list` : ''
-        showNotice({ text: `Added ${fresh.length} item${fresh.length === 1 ? '' : 's'}${already}.` })
+        showNotice({ text: `Added ${plural(fresh.length, 'item')}${already}.` })
       }
-      return (await Promise.all(jobs)).every(Boolean)
+      return firstId
     },
-    [supabase, save, changeItems, setChecked]
+    [place, insertItems, setItemsChecked, showNotice]
   )
 
-  const updateItem = useCallback(
-    async (item: ListItem, changes: Partial<Pick<ListItem, 'text' | 'checked'>>) => {
-      const before = itemsRef.current.find((i) => i.id === item.id)
-      if (!before) return false
-      const undo: Partial<ListItem> = {}
-      if ('text' in changes) undo.text = before.text
-      if ('checked' in changes) undo.checked = before.checked
-      const patch = (values: Partial<ListItem>) =>
-        changeItems((prev) => prev.map((i) => (i.id === item.id ? { ...i, ...values } : i)))
-      patch(changes)
-      return save(() => supabase.from('list_items').update(changes).eq('id', item.id), () => patch(undo))
+  const addSection = useCallback(
+    (listId: string, rawName: string) => {
+      const name = rawName.trim().slice(0, MAX_ITEM_LENGTH).trim()
+      const current = orderedItems(listId)
+      const same = current.find((i) => i.is_heading && textKey(i.text) === textKey(name))
+      if (same) return same.id
+      // At the bottom, so existing items don't end up in it
+      const last = current.at(-1)?.sort_order
+      return insertItems(listId, [name], [last === undefined ? 0 : last + 1], true)[0].id
     },
-    [supabase, save, changeItems]
+    [insertItems]
   )
+
+  const editItem = useCallback((item: ListItem, text: string) => {
+    outboxRef.current?.add({ changeId: newId(), at: Date.now(), type: 'text', item, text, copyId: newId() })
+  }, [])
+
+  const restoreItem = useCallback((item: ListItem) => {
+    outboxRef.current?.add({ changeId: newId(), at: Date.now(), type: 'restore', item })
+  }, [])
 
   const deleteItem = useCallback(
-    async (item: ListItem) => {
-      const restoreLocal = () => changeItems((prev) => (prev.some((i) => i.id === item.id) ? prev : [...prev, item]))
-      const removeLocal = () => changeItems((prev) => prev.filter((i) => i.id !== item.id))
-      removeLocal()
-      const deleting = save(() => supabase.from('list_items').delete().eq('id', item.id), restoreLocal)
+    (item: ListItem) => {
+      outboxRef.current?.add({ changeId: newId(), at: Date.now(), type: 'delete', id: item.id })
+      const deleted = [...undoable.current, item]
       showNotice({
-        text: `Deleted "${item.text}".`,
-        undo: async () => {
+        text: deleted.length > 1 ? `Deleted ${deleted.length} items.` : `Deleted ${item.is_heading ? 'section ' : ''}"${item.text}".`,
+        undo: () => {
           showNotice(null)
-          if (!(await deleting)) return // delete failed, so it is already back
-          restoreLocal()
-          const { id, list_id, text, checked, sort_order } = item
-          await save(() => supabase.from('list_items').insert({ id, list_id, text, checked, sort_order }), removeLocal)
+          deleted.forEach(restoreItem)
         },
       })
-      return deleting
+      undoable.current = deleted
     },
-    [supabase, save, changeItems]
+    [restoreItem, showNotice]
   )
 
   const untickAll = useCallback(
-    async (listId: string) => {
-      const ids = itemsRef.current.filter((i) => i.list_id === listId && i.checked).map((i) => i.id)
-      if (ids.length === 0) return true
-      const saving = setChecked(ids, false)
+    (listId: string) => {
+      const ids = itemsRef.current.filter((i) => i.list_id === listId && i.checked && !i.is_heading).map((i) => i.id)
+      if (ids.length === 0) return
+      setItemsChecked(ids, false)
       showNotice({
-        text: `Unticked ${ids.length} item${ids.length === 1 ? '' : 's'}.`,
-        undo: async () => {
+        text: `Unticked ${plural(ids.length, 'item')}.`,
+        undo: () => {
           showNotice(null)
-          if (await saving) await setChecked(ids, true)
+          setItemsChecked(ids, true)
         },
       })
-      return saving
     },
-    [setChecked]
+    [setItemsChecked, showNotice]
   )
 
   const moveItem = useCallback(
-    async (listId: string, from: number, to: number) => {
-      const ordered = itemsRef.current.filter((i) => i.list_id === listId).sort(byPosition)
-      const [moved] = ordered.splice(from, 1)
-      if (!moved) return false
-      ordered.splice(to, 0, moved)
-      const next = new Map<string, number>()
-      const previous = new Map<string, number>()
-      ordered.forEach((i, n) => {
-        if (i.sort_order === n) return
-        next.set(i.id, n)
-        previous.set(i.id, i.sort_order)
-      })
-      const place = (positions: Map<string, number>) =>
-        changeItems((prev) => prev.map((i) => (positions.has(i.id) ? { ...i, sort_order: positions.get(i.id)! } : i)))
-      place(next)
-      return save(
-        () => supabase.rpc('set_list_item_orders', { p_ids: [...next.keys()], p_orders: [...next.values()] }),
-        () => place(previous)
-      )
+    (listId: string, itemId: string, ontoId: string) => {
+      const ordered = orderedItems(listId)
+      const at = (id: string) => ordered.findIndex((i) => i.id === id)
+      const plan = planMove(ordered, at(itemId), at(ontoId))
+      if (plan) place(plan.ids, plan.orders)
     },
-    [supabase, save, changeItems]
+    [place]
   )
 
   // ---- lookups ----
@@ -417,16 +558,22 @@ export function ListsProvider({ userId, children }: { userId: string; children: 
     loading,
     error,
     itemsFor: (id) => itemsByList.get(id) ?? [],
-    tickedCount: (id) => (itemsByList.get(id) ?? []).filter((i) => i.checked).length,
+    itemCount: (id) => (itemsByList.get(id) ?? []).filter((i) => !i.is_heading).length,
+    tickedCount: (id) => (itemsByList.get(id) ?? []).filter((i) => i.checked && !i.is_heading).length,
     membersFor: (id) => members.filter((m) => m.list_id === id),
+    waitingCount,
     refresh,
     createList,
     renameList,
     deleteList,
+    restoreList,
     removeMember,
     addItems,
-    updateItem,
+    addSection,
+    setItemsChecked,
+    editItem,
     deleteItem,
+    restoreItem,
     untickAll,
     moveItem,
     notice,

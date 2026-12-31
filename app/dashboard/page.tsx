@@ -25,11 +25,10 @@ export default async function DashboardPage({
 
   const resolvedParams = await searchParams
   const projectId = resolvedParams.project || null
-  const listId = projectId ? null : resolvedParams.list || null
   // A project link always shows the task list; otherwise default to Today
   const view: DashboardView = projectId
     ? 'tasks'
-    : listId || resolvedParams.view === 'lists'
+    : resolvedParams.list || resolvedParams.view === 'lists'
     ? 'lists'
     : resolvedParams.view === 'tasks' || resolvedParams.view === 'todos'
     ? resolvedParams.view
@@ -39,15 +38,15 @@ export default async function DashboardPage({
     <PreferencesProvider userId={user.id}>
     <TasksProvider userId={user.id}>
     <ListsProvider userId={user.id}>
-      <DocumentTitle view={view} listId={listId} />
+      <DocumentTitle view={view} />
       <div className="flex flex-col h-screen bg-slate-50">
         <NotificationBanner />
         <div className="flex flex-1 overflow-hidden relative">
-          <DashboardNav user={user} selectedProjectId={projectId} selectedListId={listId} view={view} />
+          <DashboardNav user={user} selectedProjectId={projectId} view={view} />
           <main className="flex-1 overflow-hidden w-full md:w-auto">
             {view === 'today' && <TodayView />}
             {view === 'todos' && <TodosView />}
-            {view === 'lists' && <ListsView listId={listId} />}
+            {view === 'lists' && <ListsView />}
             {view === 'tasks' && <TaskList userId={user.id} projectId={projectId} />}
           </main>
         </div>
