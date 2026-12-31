@@ -1,14 +1,18 @@
 'use client'
 
-import { useState } from 'react'
+import { use, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
+import { safeNext } from '@/lib/safe-next'
 import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
 
-export default function LoginPage() {
+export default function LoginPage({ searchParams }: { searchParams: Promise<{ next?: string }> }) {
+  // Set when someone opens an invite link before signing in
+  const next = safeNext(use(searchParams).next)
+  const invited = next.startsWith('/invite/')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -30,7 +34,7 @@ export default function LoginPage() {
 
       if (error) throw error
 
-      router.push('/dashboard')
+      router.push(next)
       router.refresh()
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'An error occurred')
@@ -74,7 +78,7 @@ export default function LoginPage() {
           </CardHeader>
           <CardContent>
             <p className="text-sm text-slate-600">
-              Click the link in the email to sign in. You can close this window.
+              Click the link in the email to sign in. {invited ? 'Then open your invite link again.' : 'You can close this window.'}
             </p>
           </CardContent>
           <CardFooter>
@@ -92,7 +96,7 @@ export default function LoginPage() {
       <Card className="w-full max-w-md">
         <CardHeader className="space-y-1">
           <CardTitle className="text-2xl font-bold">Welcome back</CardTitle>
-          <CardDescription>Sign in to your task tracker account</CardDescription>
+          <CardDescription>{invited ? 'Sign in with the email address your invite was sent for' : 'Sign in to your task tracker account'}</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
           <form onSubmit={handleEmailLogin} className="space-y-4">
@@ -111,9 +115,14 @@ export default function LoginPage() {
               />
             </div>
             <div className="space-y-2">
-              <label htmlFor="password" className="text-sm font-medium">
-                Password
-              </label>
+              <div className="flex items-center justify-between">
+                <label htmlFor="password" className="text-sm font-medium">
+                  Password
+                </label>
+                <Link href="/forgot-password" className="text-sm text-slate-600 hover:underline">
+                  Forgot password?
+                </Link>
+              </div>
               <Input
                 id="password"
                 type="password"
@@ -156,7 +165,7 @@ export default function LoginPage() {
         <CardFooter>
           <p className="text-sm text-slate-600 text-center w-full">
             Don't have an account?{' '}
-            <Link href="/signup" className="font-medium text-slate-900 hover:underline">
+            <Link href={invited ? `/signup?next=${encodeURIComponent(next)}` : '/signup'} className="font-medium text-slate-900 hover:underline">
               Sign up
             </Link>
           </p>

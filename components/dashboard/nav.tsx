@@ -4,8 +4,10 @@ import { useState, useEffect } from 'react'
 import { useRouter, usePathname, useSearchParams } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
-import { CheckSquare, LogOut, Plus, User as UserIcon, Settings2, Menu, X, Sun, ListTodo } from 'lucide-react'
+import { CheckSquare, LogOut, Plus, User as UserIcon, Settings2, Menu, X, Sun, ListTodo, ListChecks, Users } from 'lucide-react'
 import { useTasks } from './tasks-provider'
+import { useLists } from './lists-provider'
+import { ListNameDialog } from './list-name-dialog'
 import { ProjectDialog } from './project-dialog'
 import { UserProfileDialog } from './user-profile-dialog'
 import { ManageProjectsDialog } from './manage-projects-dialog'
@@ -14,11 +16,12 @@ import type { Database } from '@/lib/database.types'
 
 type Project = Database['public']['Tables']['projects']['Row']
 
-export type DashboardView = 'today' | 'todos' | 'tasks'
+export type DashboardView = 'today' | 'todos' | 'tasks' | 'lists'
 
 interface DashboardNavProps {
   user: User
   selectedProjectId?: string | null
+  selectedListId?: string | null
   view: DashboardView
 }
 
@@ -36,8 +39,9 @@ function CountBadge({ count, overdue }: { count: number; overdue: number }) {
   )
 }
 
-export function DashboardNav({ user, selectedProjectId, view }: DashboardNavProps) {
+export function DashboardNav({ user, selectedProjectId, selectedListId = null, view }: DashboardNavProps) {
   const { counts } = useTasks()
+  const { lists, tickedCount, membersFor } = useLists()
   const router = useRouter()
   const pathname = usePathname()
   const searchParams = useSearchParams()
@@ -45,6 +49,7 @@ export function DashboardNav({ user, selectedProjectId, view }: DashboardNavProp
   const [projects, setProjects] = useState<Project[]>([])
   const [showProjectDialog, setShowProjectDialog] = useState(false)
   const [showManageProjectsDialog, setShowManageProjectsDialog] = useState(false)
+  const [showListDialog, setShowListDialog] = useState(false)
   const [showProfileDialog, setShowProfileDialog] = useState(false)
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false)
 
@@ -101,6 +106,11 @@ export function DashboardNav({ user, selectedProjectId, view }: DashboardNavProp
     router.push(next === 'today' ? pathname : `${pathname}?view=todos`)
   }
 
+  const handleListSelect = (listId: string | null) => {
+    setIsMobileMenuOpen(false)
+    router.push(listId ? `${pathname}?list=${listId}` : `${pathname}?view=lists`)
+  }
+
   const handleSignOut = async () => {
     await supabase.auth.signOut()
     router.push('/login')
@@ -125,7 +135,7 @@ export function DashboardNav({ user, selectedProjectId, view }: DashboardNavProp
       {/* Overlay for mobile menu */}
       {isMobileMenuOpen && (
         <div
-          className="md:hidden fixed inset-0 bg-black bg-opacity-50 z-30"
+          className="md:hidden fixed inset-0 bg-black/50 z-30"
           onClick={() => setIsMobileMenuOpen(false)}
         />
       )}
@@ -250,6 +260,56 @@ export function DashboardNav({ user, selectedProjectId, view }: DashboardNavProp
               ))
             )}
           </div>
+
+          <div className="my-2 border-t border-slate-200" />
+
+          {/* Phones: the sidebar is icons only, so one icon opens the page with all lists */}
+          <Button
+            variant={view === 'lists' ? 'secondary' : 'ghost'}
+            className="w-full justify-center px-2 sm:hidden"
+            onClick={() => handleListSelect(null)}
+            title="Lists"
+            aria-label="Lists"
+          >
+            <ListChecks className="h-4 w-4" />
+          </Button>
+
+          <div className="hidden sm:block">
+            <div className="mb-2 flex items-center justify-between px-2">
+              <button
+                type="button"
+                className="text-sm font-medium text-slate-500 hover:text-slate-900"
+                onClick={() => handleListSelect(null)}
+                title="See all lists"
+              >
+                Lists
+              </button>
+              <Button variant="ghost" size="sm" className="h-6 w-6 p-0" onClick={() => setShowListDialog(true)} title="New list" aria-label="New list">
+                <Plus className="h-4 w-4" />
+              </Button>
+            </div>
+            {lists.length === 0 ? (
+              <p className="px-2 py-2 text-center text-sm text-slate-400">No lists yet</p>
+            ) : (
+              lists.map((list) => {
+                const shared = list.owner_id !== user.id || membersFor(list.id).length > 0
+                return (
+                  <Button
+                    key={list.id}
+                    variant={selectedListId === list.id ? 'secondary' : 'ghost'}
+                    className="mb-1 w-full justify-start px-4"
+                    onClick={() => handleListSelect(list.id)}
+                    title={shared ? `${list.name} (shared)` : list.name}
+                  >
+                    <ListChecks className="h-4 w-4" />
+                    <span className="truncate">{list.name}</span>
+                    {shared && <Users className="text-slate-400" aria-label="Shared" />}
+                    <CountBadge count={tickedCount(list.id)} overdue={0} />
+                  </Button>
+                )
+              })
+            )}
+          </div>
         </div>
       </div>
 
@@ -293,6 +353,8 @@ export function DashboardNav({ user, selectedProjectId, view }: DashboardNavProp
         userId={user.id}
         onProjectsChanged={fetchProjects}
       />
+
+      <ListNameDialog open={showListDialog} onOpenChange={setShowListDialog} />
 
       <UserProfileDialog
         open={showProfileDialog}

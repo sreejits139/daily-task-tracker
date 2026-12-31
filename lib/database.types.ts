@@ -149,6 +149,34 @@ export interface Database {
           created_at?: string
         }
       }
+      lists: {
+        Row: { id: string; owner_id: string; owner_email: string; name: string; created_at: string }
+        Insert: { id?: string; name: string }
+        Update: { name?: string }
+      }
+      list_items: {
+        Row: {
+          id: string
+          list_id: string
+          text: string
+          /** Ticked = still needed. */
+          checked: boolean
+          sort_order: number
+          created_at: string
+        }
+        Insert: { id?: string; list_id: string; text: string; checked?: boolean; sort_order?: number }
+        Update: { text?: string; checked?: boolean; sort_order?: number }
+      }
+      list_members: {
+        Row: { list_id: string; user_id: string; email: string; created_at: string }
+        Insert: never
+        Update: never
+      }
+      list_invites: {
+        Row: { token: string; list_id: string; email: string; created_at: string; expires_at: string }
+        Insert: { list_id: string; email: string }
+        Update: never
+      }
     }
   }
 }

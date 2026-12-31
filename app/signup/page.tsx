@@ -1,14 +1,18 @@
 'use client'
 
-import { useState } from 'react'
+import { use, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
+import { safeNext } from '@/lib/safe-next'
 import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
 
-export default function SignupPage() {
+export default function SignupPage({ searchParams }: { searchParams: Promise<{ next?: string }> }) {
+  // Set when someone opens an invite link before signing in
+  const next = safeNext(use(searchParams).next)
+  const invited = next.startsWith('/invite/')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
@@ -59,7 +63,7 @@ export default function SignupPage() {
         if (data.session) {
           setSuccess(true)
           setTimeout(() => {
-            router.push('/dashboard')
+            router.push(next)
             router.refresh()
           }, 1000)
         } else {
@@ -84,7 +88,7 @@ export default function SignupPage() {
           <CardHeader>
             <CardTitle>Account created!</CardTitle>
             <CardDescription>
-              Welcome to Daily Task Tracker. Redirecting to your dashboard...
+              Welcome to Daily Task Tracker. {invited ? 'Taking you back to your invite...' : 'Redirecting to your dashboard...'}
             </CardDescription>
           </CardHeader>
         </Card>
@@ -97,7 +101,7 @@ export default function SignupPage() {
       <Card className="w-full max-w-md">
         <CardHeader className="space-y-1">
           <CardTitle className="text-2xl font-bold">Create an account</CardTitle>
-          <CardDescription>Enter your details to get started</CardDescription>
+          <CardDescription>{invited ? 'Use the email address your invite was sent for' : 'Enter your details to get started'}</CardDescription>
         </CardHeader>
         <CardContent>
           <form onSubmit={handleSignup} className="space-y-4">
@@ -157,7 +161,7 @@ export default function SignupPage() {
         <CardFooter>
           <p className="text-sm text-slate-600 text-center w-full">
             Already have an account?{' '}
-            <Link href="/login" className="font-medium text-slate-900 hover:underline">
+            <Link href={invited ? `/login?next=${encodeURIComponent(next)}` : '/login'} className="font-medium text-slate-900 hover:underline">
               Sign in
             </Link>
           </p>
