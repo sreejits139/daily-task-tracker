@@ -120,7 +120,7 @@ function ConnectionBar() {
 
 function AllLists() {
   const openList = useOpenList()
-  const { lists, itemCount, tickedCount } = useLists()
+  const { lists, moveList, itemCount, tickedCount } = useLists()
   const [creating, setCreating] = useState(false)
   const [showingDeleted, setShowingDeleted] = useState(false)
 
@@ -137,26 +137,31 @@ function AllLists() {
         {lists.length === 0 ? (
           <p className="py-12 text-center text-sm text-slate-500">No lists yet. Create one for groceries, house jobs or anything else.</p>
         ) : (
-          <ul className="overflow-hidden rounded-lg border border-slate-200 bg-white">
-            {lists.map((list) => (
-              <li key={list.id} className="border-b border-slate-100 last:border-b-0">
-                <button
-                  type="button"
-                  onClick={() => openList(list.id)}
-                  className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-slate-50"
-                >
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate font-medium text-slate-900">{list.name}</span>
-                    <span className="block truncate text-xs text-slate-500">
-                      {tickedCount(list.id)} ticked of {itemCount(list.id)}
-                      <SharedLabel list={list} prefix=" · " />
+          <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+            <SortableList
+              items={lists}
+              onMove={moveList}
+              renderItem={(list, dragHandle) => (
+                <div className="flex items-center pl-3 hover:bg-slate-50">
+                  {dragHandle}
+                  <button
+                    type="button"
+                    onClick={() => openList(list.id)}
+                    className="flex min-w-0 flex-1 items-center gap-3 py-3 pl-2 pr-4 text-left"
+                  >
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate font-medium text-slate-900">{list.name}</span>
+                      <span className="block truncate text-xs text-slate-500">
+                        {tickedCount(list.id)} ticked of {itemCount(list.id)}
+                        <SharedLabel list={list} prefix=" · " />
+                      </span>
                     </span>
-                  </span>
-                  <ChevronRight className="h-4 w-4 flex-shrink-0 text-slate-400" />
-                </button>
-              </li>
-            ))}
-          </ul>
+                    <ChevronRight className="h-4 w-4 flex-shrink-0 text-slate-400" />
+                  </button>
+                </div>
+              )}
+            />
+          </div>
         )}
         <div className="mt-3 text-center">
           <Button variant="ghost" size="sm" className="text-slate-500" onClick={() => setShowingDeleted(true)}>
@@ -278,7 +283,7 @@ function OpenList({ list, onClosed }: { list: List; onClosed: () => void }) {
             <ChevronLeft className="!h-6 !w-6" />
           </Button>
           <div className="min-w-0 flex-1">
-            <h2 className="truncate text-lg font-semibold text-slate-900 sm:text-2xl">{list.name}</h2>
+            <ListTitle list={list} canRename={isOwner} />
             <p className="mt-0.5 truncate text-xs text-slate-500">
               {ticked} ticked of {total}
               <SharedLabel list={list} prefix=" · " />
@@ -370,6 +375,67 @@ function OpenList({ list, onClosed }: { list: List; onClosed: () => void }) {
       {isOwner && <ListShareDialog open={sharing} onOpenChange={setSharing} list={list} />}
       {isOwner && <ListNameDialog open={renaming} onOpenChange={setRenaming} list={list} />}
     </>
+  )
+}
+
+/** The list's name. The owner can click it to rename the list: Enter saves, Escape cancels. */
+function ListTitle({ list, canRename }: { list: List; canRename: boolean }) {
+  const { renameList, showNotice } = useLists()
+  const [draft, setDraft] = useState<string | null>(null) // null when not editing
+  const [saving, setSaving] = useState<string | null>(null) // new name, shown while it saves
+  const cancelled = useRef(false)
+
+  const finish = async () => {
+    const name = draft?.trim()
+    const keep = !cancelled.current
+    cancelled.current = false
+    setDraft(null)
+    if (!keep || !name || name === list.name) return
+    setSaving(name)
+    const failed = await renameList(list, name)
+    setSaving(null)
+    if (failed) showNotice({ text: `Name not saved: ${failed}` })
+  }
+
+  if (draft !== null) {
+    return (
+      <Input
+        autoFocus
+        value={draft}
+        maxLength={100}
+        aria-label="List name"
+        enterKeyHint="done"
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={() => void finish()}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') e.currentTarget.blur()
+          if (e.key === 'Escape') {
+            cancelled.current = true
+            e.currentTarget.blur() // closes through finish, without saving
+          }
+        }}
+        className="h-8 px-2 text-lg font-semibold text-slate-900 md:text-lg"
+      />
+    )
+  }
+
+  const name = saving ?? list.name
+  return (
+    <h2 className="text-lg font-semibold text-slate-900 sm:text-2xl">
+      {canRename ? (
+        <button
+          type="button"
+          onClick={() => setDraft(list.name)}
+          disabled={saving !== null}
+          title="Rename list"
+          className="-mx-1 block max-w-full truncate rounded px-1 text-left hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
+        >
+          {name}
+        </button>
+      ) : (
+        <span className="block truncate">{name}</span>
+      )}
+    </h2>
   )
 }
 

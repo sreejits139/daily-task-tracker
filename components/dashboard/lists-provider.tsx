@@ -2,6 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createClient } from '@/lib/supabase/client'
+import { usePreference } from './preferences-provider'
 import type { Database } from '@/lib/database.types'
 import { applyChange, byPosition, planAdd, planMove, textKey, type ListChange, type ListItem } from '@/lib/list-changes'
 import { ListOutbox, type SendResult } from '@/lib/list-outbox'
@@ -17,7 +18,9 @@ export interface ListNotice {
 
 interface ListsContextValue {
   userId: string
+  /** In this person's own order; lists they haven't arranged come last, by name. */
   lists: List[]
+  moveList: (from: number, to: number) => void
   loading: boolean
   error: string | null
   /** Items and section titles, in order. */
@@ -539,6 +542,26 @@ export function ListsProvider({ userId, children }: { userId: string; children: 
     [place]
   )
 
+  // ---- order of the lists: personal, so arranging a shared list doesn't move it for others ----
+
+  const [listOrder, setListOrder] = usePreference<string[]>('listOrder', (raw) =>
+    Array.isArray(raw) ? raw.filter((id): id is string => typeof id === 'string') : []
+  )
+  const orderedLists = useMemo(() => {
+    const position = new Map(listOrder.map((id, n) => [id, n]))
+    const at = (list: List) => position.get(list.id) ?? listOrder.length
+    return [...lists].sort((a, b) => at(a) - at(b)) // keeps the order by name for the rest
+  }, [lists, listOrder])
+
+  const moveList = useCallback(
+    (from: number, to: number) => {
+      const ids = orderedLists.map((l) => l.id)
+      ids.splice(to, 0, ...ids.splice(from, 1))
+      setListOrder(ids)
+    },
+    [orderedLists, setListOrder]
+  )
+
   // ---- lookups ----
 
   const itemsByList = useMemo(() => {
@@ -554,7 +577,8 @@ export function ListsProvider({ userId, children }: { userId: string; children: 
 
   const value: ListsContextValue = {
     userId,
-    lists,
+    lists: orderedLists,
+    moveList,
     loading,
     error,
     itemsFor: (id) => itemsByList.get(id) ?? [],

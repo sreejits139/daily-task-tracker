@@ -8,6 +8,7 @@ import { CheckSquare, LogOut, Plus, User as UserIcon, Settings2, Menu, X, Sun, L
 import { useTasks } from './tasks-provider'
 import { useLists } from './lists-provider'
 import { ListNameDialog } from './list-name-dialog'
+import { SortableList } from './sortable-list'
 import { useOpenList, useOpenListId } from './use-open-list'
 import { ProjectDialog } from './project-dialog'
 import { UserProfileDialog } from './user-profile-dialog'
@@ -41,7 +42,7 @@ function CountBadge({ count, overdue }: { count: number; overdue: number }) {
 
 export function DashboardNav({ user, selectedProjectId, view }: DashboardNavProps) {
   const { counts } = useTasks()
-  const { lists, tickedCount, membersFor } = useLists()
+  const { lists, moveList, tickedCount, membersFor } = useLists()
   const selectedListId = useOpenListId()
   const openList = useOpenList()
   const router = useRouter()
@@ -294,23 +295,30 @@ export function DashboardNav({ user, selectedProjectId, view }: DashboardNavProp
             {lists.length === 0 ? (
               <p className="px-2 py-2 text-center text-sm text-slate-400">No lists yet</p>
             ) : (
-              lists.map((list) => {
-                const shared = list.owner_id !== user.id || membersFor(list.id).length > 0
-                return (
-                  <Button
-                    key={list.id}
-                    variant={selectedListId === list.id ? 'secondary' : 'ghost'}
-                    className="mb-1 w-full justify-start px-4"
-                    onClick={() => handleListSelect(list.id)}
-                    title={shared ? `${list.name} (shared)` : list.name}
-                  >
-                    <ListChecks className="h-4 w-4" />
-                    <span className="truncate">{list.name}</span>
-                    {shared && <Users className="text-slate-400" aria-label="Shared" />}
-                    <CountBadge count={tickedCount(list.id)} overdue={0} />
-                  </Button>
-                )
-              })
+              <SortableList
+                items={lists}
+                onMove={moveList}
+                itemClassName="mb-1 rounded-md bg-white"
+                renderItem={(list, dragHandle) => {
+                  const shared = list.owner_id !== user.id || membersFor(list.id).length > 0
+                  return (
+                    <div className="flex items-center pl-1.5">
+                      {dragHandle}
+                      <Button
+                        variant={selectedListId === list.id ? 'secondary' : 'ghost'}
+                        className="min-w-0 flex-1 justify-start px-2"
+                        onClick={() => handleListSelect(list.id)}
+                        title={shared ? `${list.name} (shared)` : list.name}
+                      >
+                        <ListChecks className="h-4 w-4" />
+                        <span className="truncate">{list.name}</span>
+                        {shared && <Users className="text-slate-400" aria-label="Shared" />}
+                        <CountBadge count={tickedCount(list.id)} overdue={0} />
+                      </Button>
+                    </div>
+                  )
+                }}
+              />
             )}
           </div>
         </div>

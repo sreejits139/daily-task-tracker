@@ -24,11 +24,13 @@ export function SortableList<T extends { id: string }>({
   items,
   onMove,
   renderItem,
+  itemClassName = 'bg-white border-b border-slate-100 last:border-b-0',
 }: {
   items: T[]
   /** Called with the old and new index after a drop. */
   onMove: (fromIndex: number, toIndex: number) => void
   renderItem: (item: T, dragHandle: ReactNode) => ReactNode
+  itemClassName?: string
 }) {
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
@@ -47,7 +49,7 @@ export function SortableList<T extends { id: string }>({
     <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
       <SortableContext items={items.map((i) => i.id)} strategy={verticalListSortingStrategy}>
         {items.map((item) => (
-          <SortableItem key={item.id} id={item.id}>
+          <SortableItem key={item.id} id={item.id} className={itemClassName}>
             {(handle) => renderItem(item, handle)}
           </SortableItem>
         ))}
@@ -56,7 +58,7 @@ export function SortableList<T extends { id: string }>({
   )
 }
 
-function SortableItem({ id, children }: { id: string; children: (handle: ReactNode) => ReactNode }) {
+function SortableItem({ id, className, children }: { id: string; className: string; children: (handle: ReactNode) => ReactNode }) {
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({ id })
 
   const handle = (
@@ -78,7 +80,7 @@ function SortableItem({ id, children }: { id: string; children: (handle: ReactNo
     <div
       ref={setNodeRef}
       style={{ transform: CSS.Translate.toString(transform), transition }}
-      className={cn('relative bg-white border-b border-slate-100 last:border-b-0', isDragging && 'z-10 shadow-lg ring-1 ring-slate-200')}
+      className={cn('relative', className, isDragging && 'z-10 shadow-lg ring-1 ring-slate-200')}
     >
       {children(handle)}
     </div>
