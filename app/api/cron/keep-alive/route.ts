@@ -1,7 +1,7 @@
 import { createClient } from '@supabase/supabase-js'
 import type { NextRequest } from 'next/server'
 
-// Called by the Vercel cron jobs in vercel.json. Runs small read-only queries so
+// Called by the Vercel schedule in vercel.json. Runs small read-only queries so
 // the free Supabase project keeps seeing database activity and isn't paused.
 // It uses the anon key with no session, so RLS returns no rows; the queries
 // still reach the database, which is all that matters here.
