@@ -8,6 +8,7 @@ import { CheckSquare, LogOut, Plus, User as UserIcon, Settings2, Menu, X, Sun, L
 import { useTasks } from './tasks-provider'
 import { useLists } from './lists-provider'
 import { ListNameDialog } from './list-name-dialog'
+import { useOpenList, useOpenListId } from './use-open-list'
 import { ProjectDialog } from './project-dialog'
 import { UserProfileDialog } from './user-profile-dialog'
 import { ManageProjectsDialog } from './manage-projects-dialog'
@@ -21,7 +22,6 @@ export type DashboardView = 'today' | 'todos' | 'tasks' | 'lists'
 interface DashboardNavProps {
   user: User
   selectedProjectId?: string | null
-  selectedListId?: string | null
   view: DashboardView
 }
 
@@ -39,9 +39,11 @@ function CountBadge({ count, overdue }: { count: number; overdue: number }) {
   )
 }
 
-export function DashboardNav({ user, selectedProjectId, selectedListId = null, view }: DashboardNavProps) {
+export function DashboardNav({ user, selectedProjectId, view }: DashboardNavProps) {
   const { counts } = useTasks()
   const { lists, tickedCount, membersFor } = useLists()
+  const selectedListId = useOpenListId()
+  const openList = useOpenList()
   const router = useRouter()
   const pathname = usePathname()
   const searchParams = useSearchParams()
@@ -108,6 +110,7 @@ export function DashboardNav({ user, selectedProjectId, selectedListId = null, v
 
   const handleListSelect = (listId: string | null) => {
     setIsMobileMenuOpen(false)
+    if (view === 'lists') return openList(listId)
     router.push(listId ? `${pathname}?list=${listId}` : `${pathname}?view=lists`)
   }
 

@@ -162,10 +162,31 @@ export interface Database {
           /** Ticked = still needed. */
           checked: boolean
           sort_order: number
+          /** A section title: everything below it, up to the next one, is in that section. */
+          is_heading: boolean
           created_at: string
         }
-        Insert: { id?: string; list_id: string; text: string; checked?: boolean; sort_order?: number }
-        Update: { text?: string; checked?: boolean; sort_order?: number }
+        Insert: never
+        Update: never
+      }
+      deleted_list_items: {
+        Row: {
+          id: string
+          list_id: string
+          text: string
+          checked: boolean
+          is_heading: boolean
+          sort_order: number
+          created_at: string
+          deleted_at: string
+        }
+        Insert: never
+        Update: never
+      }
+      deleted_lists: {
+        Row: { id: string; owner_id: string; name: string; item_count: number; deleted_at: string }
+        Insert: never
+        Update: never
       }
       list_members: {
         Row: { list_id: string; user_id: string; email: string; created_at: string }
