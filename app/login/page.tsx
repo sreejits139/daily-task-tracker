@@ -5,17 +5,21 @@ import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { safeNext } from '@/lib/safe-next'
 import { createClient } from '@/lib/supabase/client'
+import { GoogleSignIn } from '@/components/google-sign-in'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
 
-export default function LoginPage({ searchParams }: { searchParams: Promise<{ next?: string }> }) {
+export default function LoginPage({ searchParams }: { searchParams: Promise<{ next?: string; error?: string }> }) {
+  const params = use(searchParams)
   // Set when someone opens an invite link before signing in
-  const next = safeNext(use(searchParams).next)
+  const next = safeNext(params.next)
   const invited = next.startsWith('/invite/')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(
+    params.error === 'google' ? "Google sign-in didn't finish. Please try again." : null
+  )
   const [loading, setLoading] = useState(false)
   const [magicLinkSent, setMagicLinkSent] = useState(false)
   const router = useRouter()
@@ -99,6 +103,17 @@ export default function LoginPage({ searchParams }: { searchParams: Promise<{ ne
           <CardDescription>{invited ? 'Sign in with the email address your invite was sent for' : 'Sign in to your task tracker account'}</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
+          <GoogleSignIn next={next} disabled={loading} />
+
+          <div className="relative">
+            <div className="absolute inset-0 flex items-center">
+              <span className="w-full border-t" />
+            </div>
+            <div className="relative flex justify-center text-xs uppercase">
+              <span className="bg-white px-2 text-slate-500">Or</span>
+            </div>
+          </div>
+
           <form onSubmit={handleEmailLogin} className="space-y-4">
             <div className="space-y-2">
               <label htmlFor="email" className="text-sm font-medium">
@@ -142,15 +157,6 @@ export default function LoginPage({ searchParams }: { searchParams: Promise<{ ne
               {loading ? 'Signing in...' : 'Sign in'}
             </Button>
           </form>
-
-          <div className="relative">
-            <div className="absolute inset-0 flex items-center">
-              <span className="w-full border-t" />
-            </div>
-            <div className="relative flex justify-center text-xs uppercase">
-              <span className="bg-white px-2 text-slate-500">Or</span>
-            </div>
-          </div>
 
           <Button
             type="button"
