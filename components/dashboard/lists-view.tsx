@@ -1,7 +1,7 @@
 'use client'
 
 import { useRef, useState, type ReactNode } from 'react'
-import { Check, ChevronLeft, ChevronRight, CloudOff, Heading, History, LogOut, MoreHorizontal, Pencil, Plus, Square, Trash2, UserPlus, X } from 'lucide-react'
+import { Check, ChevronLeft, ChevronRight, CloudOff, Heading, History, LogOut, MoreHorizontal, Pencil, Plus, Search, Square, Trash2, UserPlus, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
@@ -12,7 +12,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { cn } from '@/lib/utils'
-import { byPosition, withHeadings } from '@/lib/list-changes'
+import { byPosition, searchItems, withHeadings } from '@/lib/list-changes'
 import { ADD_ITEM_ID, AddListItem } from './add-list-item'
 import { ListNameDialog } from './list-name-dialog'
 import { ListShareDialog } from './list-share-dialog'
@@ -197,27 +197,39 @@ function OpenList({ list, onClosed }: { list: List; onClosed: () => void }) {
   const [sectionId, setSectionId] = useState<string | null>(null) // where new items go
   // The item being edited, as it was when editing started
   const [editing, setEditing] = useState<ListItem | null>(null)
+  const [search, setSearch] = useState('')
+  const [searchTickedOnly, setSearchTickedOnly] = useState(false)
   const scrollRef = useRef<HTMLDivElement>(null)
 
   // Lists showing only ticked items, saved to the user's account
   const [filteredIds, setFilteredIds] = usePreference<string[]>('listsTickedOnly', (raw) =>
     Array.isArray(raw) ? raw.filter((id): id is string => typeof id === 'string') : []
   )
-  const tickedOnly = filteredIds.includes(list.id)
+  const items = itemsFor(list.id)
+  const searching = search.trim() !== '' && items.length > 0
+  // A search starts with all items, even in "Ticked only", so anything can be
+  // found and ticked. Narrowing it lasts for that search and isn't saved.
+  const tickedOnly = searching ? searchTickedOnly : filteredIds.includes(list.id)
   const setTickedOnly = (on: boolean) => {
+    if (searching) return setSearchTickedOnly(on)
     const others = filteredIds.filter((id) => id !== list.id)
     setFilteredIds(on ? [...others, list.id] : others)
   }
 
+  const changeSearch = (text: string) => {
+    setSearch(text)
+    if (!text.trim()) setSearchTickedOnly(false)
+  }
+
   const isOwner = list.owner_id === userId
-  const items = itemsFor(list.id)
   const total = itemCount(list.id)
   const ticked = tickedCount(list.id)
   const section = items.find((i) => i.id === sectionId && i.is_heading) ?? null
   // Someone else may delete an item while it is being edited: keep its row, so
   // the typing isn't lost. Saving puts it back.
   const rows = editing && !items.some((i) => i.id === editing.id) ? [...items, editing].sort(byPosition) : items
-  const visible = tickedOnly ? withHeadings(rows, (i) => i.checked || i.id === editing?.id) : rows
+  const found = searching ? searchItems(rows, search, editing?.id) : rows
+  const visible = tickedOnly ? withHeadings(found, (i) => i.checked || i.id === editing?.id) : found
 
   const finishEdit = (text: string | null) => {
     if (editing && text && text !== editing.text) editItem(editing, text)
@@ -235,6 +247,12 @@ function OpenList({ list, onClosed }: { list: List; onClosed: () => void }) {
       const view = box.getBoundingClientRect()
       if (top < view.top || bottom > view.top + view.height / 2) box.scrollTop += top - view.top - 60
     })
+
+  // A new item may not match the search, so show the whole list again
+  const showAdded = (itemId: string) => {
+    changeSearch('')
+    reveal(itemId)
+  }
 
   const remove = async () => {
     const question = isOwner
@@ -324,8 +342,9 @@ function OpenList({ list, onClosed }: { list: List; onClosed: () => void }) {
           </DropdownMenu>
         </div>
         <div className="-ml-14 mt-3 md:ml-0">
-          <AddListItem listId={list.id} section={section} onLeaveSection={() => setSectionId(null)} onAdded={reveal} />
-          <div className="mt-2 flex gap-1.5">
+          <AddListItem listId={list.id} section={section} onLeaveSection={() => setSectionId(null)} onAdded={showAdded} />
+          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+            {items.length > 0 && <SearchBox value={search} onChange={changeSearch} />}
             <FilterPill active={!tickedOnly} onClick={() => setTickedOnly(false)}>
               All <span className="opacity-70">{total}</span>
             </FilterPill>
@@ -339,13 +358,25 @@ function OpenList({ list, onClosed }: { list: List; onClosed: () => void }) {
       <ConnectionBar />
       {/* Bottom padding keeps the last item clear of the Undo bar */}
       <div ref={scrollRef} className="flex-1 overflow-y-auto p-2 pb-20 sm:p-4 sm:pb-20">
-        {visible.length === 0 ? (
+        {visible.length === 0 && searching ? (
+          <div className="py-12 text-center text-sm text-slate-500">
+            <p className="break-words">
+              {tickedOnly ? 'No ticked items match' : 'Nothing matches'} “{search.trim()}”.
+            </p>
+            {tickedOnly && found.length > 0 && (
+              <Button variant="outline" size="sm" className="mt-3" onClick={() => setTickedOnly(false)}>
+                Search all items
+              </Button>
+            )}
+          </div>
+        ) : visible.length === 0 ? (
           <p className="py-12 text-center text-sm text-slate-500">
             {items.length === 0 ? 'Nothing here yet. Add an item above, or paste a whole list from Notes.' : 'Nothing is ticked.'}
           </p>
         ) : (
           <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
-            {tickedOnly ? (
+            {/* No dragging while some items are hidden */}
+            {tickedOnly || searching ? (
               visible.map((item) => (
                 <div key={item.id} className="border-b border-slate-100 last:border-b-0">
                   {renderRow(item)}
@@ -368,7 +399,7 @@ function OpenList({ list, onClosed }: { list: List; onClosed: () => void }) {
         listId={list.id}
         onAdded={(id) => {
           setSectionId(id)
-          reveal(id)
+          showAdded(id)
         }}
       />
       <RecentlyDeletedDialog open={showingDeleted} onOpenChange={setShowingDeleted} list={list} />
@@ -436,6 +467,43 @@ function ListTitle({ list, canRename }: { list: List; canRename: boolean }) {
         <span className="block truncate">{name}</span>
       )}
     </h2>
+  )
+}
+
+/** Finds items in the open list. Escape or the X clears it. */
+function SearchBox({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  const inputRef = useRef<HTMLInputElement>(null)
+  return (
+    <div className="relative w-full sm:mr-1.5 sm:w-auto sm:flex-1">
+      <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+      <Input
+        ref={inputRef}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') onChange('')
+          if (e.key === 'Enter') e.currentTarget.blur() // closes the phone keyboard
+        }}
+        placeholder="Search this list…"
+        aria-label="Search this list"
+        enterKeyHint="search"
+        autoComplete="off"
+        className="h-10 pl-9 pr-10 text-base sm:text-sm"
+      />
+      {value && (
+        <button
+          type="button"
+          onClick={() => {
+            onChange('')
+            inputRef.current?.focus()
+          }}
+          aria-label="Clear search"
+          className="absolute right-0 top-0 flex h-10 w-10 items-center justify-center rounded text-slate-400 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      )}
+    </div>
   )
 }
 

@@ -178,3 +178,20 @@ export function withHeadings(ordered: ListItem[], keep: (item: ListItem) => bool
   }
   return out
 }
+
+/**
+ * Items containing `typed`, in list order, under their section titles. A section
+ * whose title matches is shown whole. `keepId` is always shown (the item being edited).
+ */
+export function searchItems(ordered: ListItem[], typed: string, keepId?: string): ListItem[] {
+  const query = textKey(typed)
+  if (!query) return ordered
+  const matches = (item: ListItem) => textKey(item.text).includes(query)
+  let inMatchingSection = false
+  const shown = new Set<string>()
+  for (const item of ordered) {
+    if (item.is_heading) inMatchingSection = matches(item)
+    if (inMatchingSection || matches(item) || item.id === keepId) shown.add(item.id)
+  }
+  return withHeadings(ordered, (i) => shown.has(i.id))
+}
